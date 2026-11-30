@@ -12,7 +12,7 @@ public struct CallGuardSession: Sendable {
     public let challenge: CallGuardChallenge
 
     /// Когда появилось окно. От этого момента считается всё остальное.
-    public let presentedAt: MonotonicClock.Instant
+    public private(set) var presentedAt: MonotonicClock.Instant
 
     private(set) public var report: CallGuardReport
 
@@ -32,6 +32,10 @@ public struct CallGuardSession: Sendable {
             ? CallGuardChallenge(policy: policy, using: &generator)
             : .unguarded
         self.report = CallGuardReport(wasGuardEnabled: policy.isEnabled)
+    }
+
+    public mutating func markPresented(at instant: MonotonicClock.Instant) {
+        presentedAt = instant
     }
 
     // MARK: - Курсор
@@ -84,8 +88,8 @@ public struct CallGuardSession: Sendable {
             return reject(.wrongTarget)
         }
 
-        if policy.rejectsSyntheticEvents, attempt.isSynthetic {
-            return reject(.synthetic)
+        if policy.rejectsSyntheticEvents, attempt.isSynthetic != false {
+            return reject(attempt.isSynthetic == true ? .synthetic : .unknownSource)
         }
 
         // Единственный путь приёма — мышь, поэтому движение курсора требуется
@@ -98,8 +102,10 @@ public struct CallGuardSession: Sendable {
         // Синтетическое нажатие, которое мы решили не отклонять, всё равно
         // должно оказаться в отчёте: иначе слой обнаружения из документа
         // останется без данных, ради которых он и задуман.
-        if attempt.isSynthetic {
-            report.rejections[.synthetic, default: 0] += 1
+        if attempt.isSynthetic == true {
+            report.acceptedSource = .synthetic
+        } else if attempt.isSynthetic == nil {
+            report.acceptedSource = .unknown
         }
 
         accept(attempt)

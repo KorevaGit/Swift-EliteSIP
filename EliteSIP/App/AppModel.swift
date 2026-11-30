@@ -1127,6 +1127,7 @@ final class AppModel: ObservableObject {
     /// Окно входящего вызова вместе с защитой. Живёт здесь, а не в сцене:
     /// показывает его приезд INVITE, а не действие пользователя.
     let incomingCallPanel = IncomingCallPanel()
+    let incomingPreviewPanel = IncomingCallPanel()
     private let ringtone = Ringtone()
 
     /// Тоны клавиш, сигналы подключения и отбоя.
@@ -2438,7 +2439,7 @@ final class AppModel: ObservableObject {
             } else {
                 incomingCallPanel.hide()
             }
-            logGuardReport()
+            logGuardReport(for: lineID)
             incomingCall = nil
             isTransferEntryVisible = false
             transferNumber = ""
@@ -2489,7 +2490,7 @@ final class AppModel: ObservableObject {
         ringtone.stop()
         playEndToneIfNeeded(for: ended)
         incomingCallPanel.hide()
-        logGuardReport()
+        if let incomingCall { logGuardReport(for: incomingCall.callID) }
         incomingCall = nil
         isTransferEntryVisible = false
         transferNumber = ""
@@ -2585,7 +2586,8 @@ final class AppModel: ObservableObject {
         ))
         activeLineID = call.callID
         callStatus = NSLocalizedString("Входящий", comment: "состояние линии")
-        didLogGuardReport = false
+        incomingPreviewPanel.hide()
+        lastGuardReport = nil
 
         // Номер и SIP-логин пишутся как пришли, без нормализации — решение
         // 30 июля 2026. Оба берутся из From, и сегодня они совпадают: FreePBX
@@ -2637,7 +2639,7 @@ final class AppModel: ObservableObject {
             // закрытой или свёрнутой панели разговор шёл бы молча, без
             // «Завершить» и громкости под рукой (Linux 1.0.6, Windows 1.0.6).
             NSApp.sendAction(#selector(AppDelegate.showPhoneWindow(_:)), to: nil, from: nil)
-            Task { await self.answerIncomingCall() }
+            Task { await self.answerIncomingCall(callID: call.callID) }
             return
         }
 
@@ -2647,6 +2649,7 @@ final class AppModel: ObservableObject {
         )
 
         incomingCallPanel.show(
+            callID: call.callID,
             subject: incomingSubject(for: call),
             policy: settings.incomingCall,
             log: { [weak self] message in self?.append(level: .debug, message: message) },
@@ -2654,10 +2657,10 @@ final class AppModel: ObservableObject {
                 // Принятый вызов — сразу главное окно: громкость, удержание и
                 // «Завершить» там, а панель могли закрыть или свернуть.
                 NSApp.sendAction(#selector(AppDelegate.showPhoneWindow(_:)), to: nil, from: nil)
-                Task { await self?.answerIncomingCall() }
+                Task { await self?.answerIncomingCall(callID: call.callID) }
             },
             onDecline: { [weak self] in
-                Task { await self?.declineIncomingCall() }
+                Task { await self?.declineIncomingCall(callID: call.callID) }
             }
         )
     }
@@ -2707,8 +2710,8 @@ final class AppModel: ObservableObject {
     /// разрешение придёт после, в линию уйдёт тишина, а по звуку причину не
     /// понять. И наоборот, медиа поднимается сразу после 200 OK, не дожидаясь
     /// ACK: Asterisk начинает слать RTP по 200-му.
-    private func answerIncomingCall() async {
-        guard let agent, let call = incomingCall, callPhase == .incoming else { return }
+    private func answerIncomingCall(callID: String) async {
+        guard let agent, let call = incomingCall, call.callID == callID, callPhase == .incoming else { return }
         let lineID = call.callID
 
         ringtone.stop()
@@ -2787,26 +2790,18 @@ final class AppModel: ObservableObject {
             return
         }
 
-        logGuardReport()
+        logGuardReport(for: lineID)
     }
 
-    private func declineIncomingCall() async {
-        guard let agent, let lineID = activeLineID, callPhase == .incoming else { return }
+    private func declineIncomingCall(callID: String) async {
+        guard let agent, let lineID = activeLineID, lineID == callID, callPhase == .incoming else { return }
         ringtone.stop()
         setStatus(NSLocalizedString("Отклонение…", comment: "состояние линии"), on: lineID)
         await agent.rejectIncomingCall(callID: lineID, status: 486)
     }
 
-    /// Писали ли уже отчёт по текущему вызову.
-    ///
-    /// Флаг, а не сравнение с прошлым отчётом: два подряд одинаково отклонённых
-    /// вызова дают одинаковые отчёты, и сравнение проглотило бы второй.
-    private var didLogGuardReport = false
-
-    /// Пишет отчёт защиты в журнал ровно один раз за вызов.
-    private func logGuardReport() {
-        guard !didLogGuardReport, let report = incomingCallPanel.lastReport else { return }
-        didLogGuardReport = true
+    private func logGuardReport(for callID: String) {
+        guard let report = incomingCallPanel.takeReport(for: callID) else { return }
         lastGuardReport = report
         append(
             level: report.looksAutomated ? .warning : .info,

@@ -719,6 +719,7 @@ struct PhonePanelView: View {
     #endif
 
     private func showIncomingCallDemo() {
+        guard model.lines.isEmpty else { return }
         incomingCall.show(
             subject: IncomingCallSubject(
                 // Боевая форма раздачи: добавочный колл-центра и просьба

@@ -86,7 +86,7 @@ extension View {
         if #available(macOS 11.0, *) {
             self.accessibilityHidden(hidden)
         } else {
-            self
+            self.accessibility(hidden: hidden)
         }
     }
 

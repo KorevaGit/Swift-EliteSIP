@@ -15,16 +15,14 @@ public struct CallGuardAttempt: Sendable, Hashable {
 
     /// Признак программного происхождения события.
     ///
-    /// Берётся из `CGEventSourceStateID` и подделывается, поэтому сам по себе
-    /// ничего не доказывает. Ценность у него не как у барьера, а как у
-    /// показателя: у честного оператора он не встречается никогда.
-    public let isSynthetic: Bool
+    /// nil означает, что источник события мыши определить не удалось.
+    public let isSynthetic: Bool?
 
     public let at: MonotonicClock.Instant
 
     public init(
         target: Character,
-        isSynthetic: Bool = false,
+        isSynthetic: Bool? = false,
         at: MonotonicClock.Instant
     ) {
         self.target = target
@@ -41,6 +39,7 @@ public enum CallGuardRejection: String, Sendable, Hashable, Codable {
     case noCursorMovement
     /// Событие с признаком программного происхождения.
     case synthetic
+    case unknownSource
 
     /// Что об этом сказать оператору.
     ///
@@ -51,7 +50,7 @@ public enum CallGuardRejection: String, Sendable, Hashable, Codable {
         switch self {
         case .wrongTarget: NSLocalizedString("Не та кнопка", bundle: .module, comment: "отказ приёма вызова")
         case .noCursorMovement: NSLocalizedString("Подведите курсор к окну", bundle: .module, comment: "отказ приёма вызова")
-        case .synthetic: NSLocalizedString("Нажатие не принято", bundle: .module, comment: "отказ приёма вызова")
+        case .synthetic, .unknownSource: NSLocalizedString("Нажатие не принято", bundle: .module, comment: "отказ приёма вызова")
         }
     }
 
@@ -61,6 +60,7 @@ public enum CallGuardRejection: String, Sendable, Hashable, Codable {
         switch self {
         case .wrongTarget: "нажата не та цель"
         case .noCursorMovement: "нажатие без движения курсора"
+        case .unknownSource: "источник нажатия не определён"
         case .synthetic: "нажатие с признаком синтетического события"
         }
     }
@@ -70,7 +70,7 @@ public enum CallGuardRejection: String, Sendable, Hashable, Codable {
     /// Не та кнопка — обычная человеческая ошибка. Остальные две без участия
     /// программы не получаются.
     public var suggestsAutomation: Bool {
-        self != .wrongTarget
+        self == .synthetic || self == .noCursorMovement
     }
 }
 
@@ -105,6 +105,9 @@ public struct CallGuardReport: Codable, Sendable, Hashable {
     public var cursorTravel: Double
     /// Сколько отдельных перемещений курсора зафиксировано.
     public var cursorSamples: Int
+    /// Источник принятого нажатия, когда он требует отдельной отметки.
+    public enum AcceptedSource: String, Codable, Sendable { case synthetic, unknown }
+    public var acceptedSource: AcceptedSource?
     /// Отклонённые попытки по причинам.
     public var rejections: [CallGuardRejection: Int]
 
@@ -127,7 +130,7 @@ public struct CallGuardReport: Codable, Sendable, Hashable {
 
     /// Есть ли в этом звонке хоть что-то, похожее на автоматизацию.
     public var looksAutomated: Bool {
-        rejections.contains { $0.key.suggestsAutomation && $0.value > 0 }
+        acceptedSource == .synthetic || rejections.contains { $0.key.suggestsAutomation && $0.value > 0 }
     }
 
     /// Строка для журнала. Короткая: в панели диагностики места мало, а
@@ -141,6 +144,8 @@ public struct CallGuardReport: Codable, Sendable, Hashable {
             parts.append("реакция \(reactionMilliseconds) мс")
         }
         parts.append(String(format: "курсор %.0f pt за %d движ.", cursorTravel, cursorSamples))
+        if acceptedSource == .synthetic { parts.append("принято синтетическое нажатие") }
+        if acceptedSource == .unknown { parts.append("источник принятого нажатия не определён") }
         if rejectedAttempts > 0 {
             let detail = rejections
                 .filter { $0.value > 0 }

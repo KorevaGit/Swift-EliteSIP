@@ -227,8 +227,9 @@ struct IncomingCallSettingsTab: View {
                         onDecline: { model.stopRingtonePreview() }
                     )
                     model.startRingtonePreview()
+                    let previewID = incomingCall.presentationID
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        guard incomingCall.isVisible else { return }
+                        guard incomingCall.presentationID == previewID else { return }
                         model.stopRingtonePreview()
                         incomingCall.showTaken(NSLocalizedString(
                             "Отменён или принят другим менеджером",
@@ -238,6 +239,8 @@ struct IncomingCallSettingsTab: View {
                     CompatLabel(title: "Показать снятую раздачу", symbol: "phone.down.fill")
                 }
             }
+
+            .disabled(!model.lines.isEmpty)
 
             SettingsHint("Вызов по сделке Битрикса приходит с номера менеджера — номер берётся из профиля.")
 

@@ -2067,7 +2067,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func withEnvironment<Content: View>(_ content: Content) -> some View {
         content
             .environmentObject(model)
-            .environmentObject(model.incomingCallPanel)
+            .environmentObject(model.incomingPreviewPanel)
     }
 
     // MARK: - Меню

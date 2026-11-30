@@ -84,8 +84,6 @@ final class IncomingCallPanel: ObservableObject {
     /// Что показать оператору, если нажатие не принято.
     @Published private(set) var refusal: String?
 
-    var isVisible: Bool { panel != nil }
-
     /// «Отменён или принят другим менеджером» под шапкой «Вызов снят» — на месте кнопок, пока окно догорает.
     ///
     /// Раздача «звонить всем» живёт около секунды: её забирает первый
@@ -105,8 +103,12 @@ final class IncomingCallPanel: ObservableObject {
         guardSession = nil
         refusal = nil
         takenNotice = message
+        let noticeID = presentationID
         noticeTimer = Timer.scheduledTimer(withTimeInterval: Self.noticeDuration, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.hide() }
+            Task { @MainActor in
+                guard self?.presentationID == noticeID else { return }
+                self?.hide()
+            }
         }
     }
 
@@ -117,9 +119,19 @@ final class IncomingCallPanel: ObservableObject {
 
     /// Отчёт защиты по текущему вызову. После `hide` остаётся последним, чтобы
     /// его успел прочитать тот, кто разбирает завершение звонка.
-    private(set) var lastReport: CallGuardReport?
+    private var lastReport: CallGuardReport?
+    private var reportCallID: String?
+
+    func takeReport(for callID: String) -> CallGuardReport? {
+        guard reportCallID == callID else { return nil }
+        reportCallID = nil
+        return lastReport
+    }
+
+    private(set) var presentationID: UUID?
 
     func show(
+        callID: String? = nil,
         subject: IncomingCallSubject,
         policy: CallGuardPolicy,
         log: (@MainActor (String) -> Void)? = nil,
@@ -127,6 +139,9 @@ final class IncomingCallPanel: ObservableObject {
         onDecline: @escaping @MainActor () -> Void
     ) {
         hide()
+        let id = UUID()
+        presentationID = id
+        reportCallID = callID
 
         var generator = SystemRandomNumberGenerator()
         let session = CallGuardSession(policy: policy, presentedAt: .now, using: &generator)
@@ -169,10 +184,12 @@ final class IncomingCallPanel: ObservableObject {
                 challenge: session.challenge,
                 isGuarded: policy.isEnabled,
                 onAttempt: { [weak self] target in
-                    self?.attempt(target: target, onAnswer: onAnswer)
+                    guard let self, self.presentationID == id else { return }
+                    self.attempt(target: target, onAnswer: onAnswer)
                 },
                 onDecline: { [weak self] in
-                    self?.hide()
+                    guard let self, self.presentationID == id else { return }
+                    self.hide()
                     onDecline()
                 }
             )
@@ -248,6 +265,7 @@ final class IncomingCallPanel: ObservableObject {
         }
 
         // Именно regardless: обычный orderFront активировал бы приложение.
+        guardSession?.markPresented(at: .now)
         panel.orderFrontRegardless()
 
         // Показ — единственный момент, когда окно точно знает свой размер.
@@ -277,6 +295,7 @@ final class IncomingCallPanel: ObservableObject {
     }
 
     func hide() {
+        presentationID = nil
         noticeTimer?.invalidate()
         noticeTimer = nil
         takenNotice = nil
@@ -353,10 +372,10 @@ final class IncomingCallPanel: ObservableObject {
     /// * настоящим считается и состояние HID-системы, а не только
     ///   комбинированное: щелчок трекпада (особенно касанием) приходит именно
     ///   оттуда.
-    private static func isCurrentEventSynthetic() -> Bool {
-        guard let current = NSApp.currentEvent else { return false }
+    private static func isCurrentEventSynthetic() -> Bool? {
+        guard let current = NSApp.currentEvent else { return nil }
         let mouseButtonEvents: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp]
-        guard mouseButtonEvents.contains(current.type), let event = current.cgEvent else { return false }
+        guard mouseButtonEvents.contains(current.type), let event = current.cgEvent else { return nil }
 
         let stateID = event.getIntegerValueField(.eventSourceStateID)
         let genuine: Set<Int64> = [

@@ -88,6 +88,15 @@ struct CallGuardSessionTests {
         #expect(session.report.looksAutomated == false)
     }
 
+    @Test("Подготовка окна не входит во время реакции")
+    func reactionStartsAtPresentation() {
+        var session = session()
+        session.markPresented(at: start + .milliseconds(400))
+        moveCursorLikeHuman(&session)
+        #expect(session.evaluate(attempt: mouseAttempt(on: session, after: 625)) == .accepted)
+        #expect(session.report.reactionMilliseconds == 225)
+    }
+
     @Test("Задание собирается из непересекающихся целей")
     func buildsChallenge() {
         for seed in UInt64(0)..<32 {
@@ -248,8 +257,21 @@ struct CallGuardSessionTests {
         // Признак подделывается, поэтому он не барьер. Но у честного оператора
         // он не встречается никогда — значит место ему в телеметрии.
         #expect(verdict == .accepted)
-        #expect(session.report.rejections[.synthetic] == 1)
+        #expect(session.report.acceptedSource == .synthetic)
+        #expect(session.report.rejectedAttempts == 0)
         #expect(session.report.looksAutomated)
+    }
+
+    @Test("Неизвестный источник учитывается отдельно и отклоняется при строгой проверке", arguments: [false, true])
+    func unknownSource(strict: Bool) {
+        var policy = CallGuardPolicy()
+        policy.rejectsSyntheticEvents = strict
+        var session = session(policy: policy)
+        moveCursorLikeHuman(&session)
+        let attempt = CallGuardAttempt(target: session.challenge.answer, isSynthetic: nil, at: start)
+        #expect(session.evaluate(attempt: attempt) == (strict ? .rejected(.unknownSource) : .accepted))
+        #expect(session.report.acceptedSource == (strict ? nil : .unknown))
+        #expect(!session.report.looksAutomated)
     }
 
     @Test("Со включённым отсевом синтетическое нажатие не проходит")
