@@ -39,6 +39,7 @@ final class PresetService {
 
     /// Применить подписи раздач. Отдельно от предустановки: у них своя
     /// ревизия, и правят их чаще.
+    var applyFilter: ((RoutingPolicy) -> Void)?
     var applyQueues: ((PresetBundle.QueueBlock) -> Void)?
 
     /// Доложить, идёт ли проверка и чем кончилась прошлая.
@@ -238,6 +239,9 @@ final class PresetService {
         // разговора им нечего: на месте они не редактируются, а идущий
         // разговор уже назван. Сравнение на неравенство: файл подписан, а
         // счётчик в Spark после восстановления базы может начаться заново.
+        if let filter = bundle.callFilter, let revision = filter.revision, revision != now.callFilter.revision, filter.presets != nil {
+            applyFilter?(filter)
+        }
         if let queues = bundle.queues, queues.revision != now.panel.appliedQueuesRevision {
             applyQueues?(queues)
         }

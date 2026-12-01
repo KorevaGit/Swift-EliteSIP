@@ -395,6 +395,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presets.report = { [weak self] checking, result in
             self?.model.notePresetCheckState(checking: checking, result: result)
         }
+        presets.applyFilter = { [weak self] filter in
+            guard let self, !self.model.isHoldingSettingsWrites else { return }
+            self.model.settings.callFilter = filter
+        }
         presets.applyQueues = { [weak self] queues in
             guard let self else { return }
             // Открытое «Управление» держит снимок настроек, и «Отменить»

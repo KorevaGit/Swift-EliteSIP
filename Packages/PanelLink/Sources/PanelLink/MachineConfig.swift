@@ -40,6 +40,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
     /// Все номера сотрудника, основной первым. Пусто — номер один, и он в
     /// `number`/`sipPassword`. Несколько бывает только у ручного профиля в
     /// Spark; на машине каждый номер становится своим профилем.
+    public var autoTransfer: RoutingPolicy?
     public var lines: [Line]
 
     /// Номер сотрудника. `id` держится, пока номер живёт в Spark: по нему
@@ -97,6 +98,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
         presetID = try c.decode(String.self, forKey: .presetID)
         presetName = try c.decode(String.self, forKey: .presetName)
         adminPassword = try c.decode(String.self, forKey: .adminPassword)
+        autoTransfer = try c.decodeIfPresent(RoutingPolicy.self, forKey: .autoTransfer)
         lines = try c.decodeIfPresent([Line].self, forKey: .lines) ?? []
     }
 
@@ -135,6 +137,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
             var preset_id: String
             var preset_name: String
             var admin_password: String
+            var auto_transfer: RoutingPolicy?
             var lines: [WireLine]?
         }
         struct WireLine: Decodable {
@@ -146,7 +149,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
         guard let wire = try? JSONDecoder().decode(Wire.self, from: plain) else {
             throw PanelLinkError.malformedBundle
         }
-        return MachineConfig(
+        var config = MachineConfig(
             installationID: envelope.installation_id,
             revision: envelope.revision,
             issuedAt: ISO8601DateFormatter().date(from: envelope.issued_at) ?? Date(),
@@ -162,5 +165,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
                 Line(id: $0.id, number: $0.number, sipPassword: $0.sip_password, label: $0.label)
             }
         )
+        config.autoTransfer = wire.auto_transfer
+        return config
     }
 }

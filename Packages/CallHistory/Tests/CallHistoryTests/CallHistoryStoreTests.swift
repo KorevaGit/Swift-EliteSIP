@@ -567,12 +567,27 @@ struct CallHistoryStoreTests {
         #expect(stored["602"] == .noAnswer)
     }
 
-    @Test("Все шесть слов исхода различны, а у состоявшегося слова нет")
+    @Test("Спам доступен только в своей вкладке")
+    func spamFilter() {
+        let settings = makeSettings()
+        defer { remove(settings) }
+        let store = CallHistoryStore(settings: settings)
+        let call = record(direction: .incoming)
+        store.begin(call)
+        store.finish(call.id, reason: "480", outcome: .filtered)
+        store.flush()
+        #expect(store.records(matching: .spam, scope: scope).first?.outcome == .filtered)
+        for filter in [CallHistoryStore.Filter.all, .incoming, .missed] {
+            #expect(store.count(matching: filter, scope: scope) == 0)
+        }
+    }
+
+    @Test("Все слова исхода различны, а у состоявшегося слова нет")
     func outcomeVocabularyIsDistinct() {
         let titles = CallRecord.Outcome.allCases.compactMap(\.title)
         #expect(CallRecord.Outcome.completed.title == nil, "вместо слова у него длительность")
-        #expect(titles.count == 6)
-        #expect(Set(titles).count == 6, "два исхода с одним словом различать нечем")
+        #expect(titles.count == 7)
+        #expect(Set(titles).count == 7, "два исхода с одним словом различать нечем")
     }
 
     @Test("Коды ответа SIP переводятся в слова")

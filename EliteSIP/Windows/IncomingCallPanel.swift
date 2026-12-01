@@ -183,9 +183,9 @@ final class IncomingCallPanel: ObservableObject {
                 subject: subject,
                 challenge: session.challenge,
                 isGuarded: policy.isEnabled,
-                onAttempt: { [weak self] target in
+                onAttempt: { [weak self] target, synthetic in
                     guard let self, self.presentationID == id else { return }
-                    self.attempt(target: target, onAnswer: onAnswer)
+                    self.attempt(target: target, synthetic: synthetic, onAnswer: onAnswer)
                 },
                 onDecline: { [weak self] in
                     guard let self, self.presentationID == id else { return }
@@ -330,13 +330,14 @@ final class IncomingCallPanel: ObservableObject {
     /// работает, то есть отказаться от вызова можно и без мыши.
     private func attempt(
         target: Character,
+        synthetic: Bool?,
         onAnswer: @MainActor () -> Void
     ) {
         guard var session = guardSession else { return }
 
         let attempt = CallGuardAttempt(
             target: target,
-            isSynthetic: Self.isCurrentEventSynthetic(),
+            isSynthetic: synthetic,
             at: .now
         )
         let verdict = session.evaluate(attempt: attempt)
@@ -353,36 +354,6 @@ final class IncomingCallPanel: ObservableObject {
             // нажатие значило бы потерять лид из-за собственной защиты.
             refusal = reason.operatorMessage
         }
-    }
-
-    /// Похоже ли текущее событие на программно созданное.
-    ///
-    /// `CGEventSourceStateID` у настоящего нажатия — состояние комбинированного
-    /// сеанса; `CGEvent.post` по умолчанию оставляет частный источник. Признак
-    /// подделывается парой строк, поэтому он идёт в телеметрию, а барьером
-    /// становится только по явной настройке.
-    ///
-    /// Два условия, без которых честные нажатия на макбуках периодически
-    /// получали «Нажатие не принято»:
-    ///
-    /// * судится только само нажатие кнопки мыши. Действие кнопки SwiftUI на
-    ///   неактивирующей панели не всегда исполняется внутри обработки щелчка, и
-    ///   `currentEvent` в этот момент бывал служебным событием AppKit — со
-    ///   своим, частным источником;
-    /// * настоящим считается и состояние HID-системы, а не только
-    ///   комбинированное: щелчок трекпада (особенно касанием) приходит именно
-    ///   оттуда.
-    private static func isCurrentEventSynthetic() -> Bool? {
-        guard let current = NSApp.currentEvent else { return nil }
-        let mouseButtonEvents: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp]
-        guard mouseButtonEvents.contains(current.type), let event = current.cgEvent else { return nil }
-
-        let stateID = event.getIntegerValueField(.eventSourceStateID)
-        let genuine: Set<Int64> = [
-            Int64(CGEventSourceStateID.combinedSessionState.rawValue),
-            Int64(CGEventSourceStateID.hidSystemState.rawValue),
-        ]
-        return !genuine.contains(stateID)
     }
 
     // MARK: - Курсор

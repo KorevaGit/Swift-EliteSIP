@@ -32,9 +32,29 @@ final class AppModel: ObservableObject {
     /// файле (M7a), а здесь журнал только для быстрого взгляда на панели.
     private static let logCapacity = 500
 
+    private let screening = UnfairLock<SIPUserAgent.IncomingScreen?>(initialState: nil)
+
+    private func refreshScreening() {
+        let filter = settings.callFilter
+        let own = settings.account.username
+        let enabled = filter.active(for: settings.panel.presetID)
+        screening.withLock { handler in
+            handler = { number, name, distribution in
+                guard enabled, case .caller = IncomingCallSubject(callerNumber: number, callerName: name, requestsAutoAnswer: distribution, ownNumber: own),
+                      let rule = filter.rules.first(where: { $0.matches(number) }) else { return nil }
+                switch rule.action?.lowercased() {
+                case "reject": return 486
+                case "skip": return 480
+                default: return nil
+                }
+            }
+        }
+    }
+
     @Published var settings: AppSettings {
         didSet {
             guard settings != oldValue else { return }
+            refreshScreening()
             if settings.background != oldValue.background {
                 WallpaperStore.shared.settings = settings.background
             }
@@ -635,6 +655,8 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.append(level: level, message: message) }
         }
 
+        refreshScreening()
+        let screening = self.screening
         let agent = SIPUserAgent(
             account: account,
             credentials: DigestAuthentication.Credentials(
@@ -642,6 +664,7 @@ final class AppModel: ObservableObject {
                 password: password
             ),
             channel: channel,
+            screenIncoming: { number, name, queue in screening.withLock { $0 }?(number, name, queue) },
             pathOpener: knocker
         )
         self.agent = agent
@@ -867,6 +890,10 @@ final class AppModel: ObservableObject {
 
         case .log(let level, let message):
             append(level: level, message: message)
+
+        case let .screened(callID, number, name, status):
+            beginHistory(lineID: callID, direction: .incoming, number: number, displayName: name)
+            finishHistory(lineID: callID, reason: "Спам (\(status))", outcome: .filtered)
 
         case .incomingCall(let call):
             if lines.isEmpty {
@@ -2574,6 +2601,7 @@ final class AppModel: ObservableObject {
             return
         }
 
+        pendingAutoTransfer = nil
         incomingCall = call
         lines.append(CallLine(
             id: call.callID,
@@ -2632,9 +2660,14 @@ final class AppModel: ObservableObject {
 
         // Автоподъём: без звонка и без окна, сразу ответ. При разговоре сюда
         // не доходит вовсе — занятому агент отвечает 486, см. guard выше.
-        if settings.autoAnswer.answers(call, numbers: settings.autoAnswerNumbers) {
+        let direct: Bool
+        if case .caller = incomingSubject(for: call) { direct = true } else { direct = false }
+        let transfer = direct ? settings.autoTransfer.transferTarget(for: call.callerNumber) : nil
+        if let transfer { pendingAutoTransfer = (call.callID, transfer) }
+        if transfer != nil || settings.autoAnswer.answers(call, numbers: settings.autoAnswerNumbers) {
             // не переводится: строка журнала
-            append(level: .info, message: "автоподъём (\(settings.autoAnswer.rawValue)): вызов принят без оператора")
+            let reason = transfer.map { "автоперевод на \($0)" } ?? "автоподъём (\(settings.autoAnswer.rawValue))"
+            append(level: .info, message: "\(reason): вызов принят без оператора")
             // Окна входящего нет — тем важнее показать главное: иначе при
             // закрытой или свёрнутой панели разговор шёл бы молча, без
             // «Завершить» и громкости под рукой (Linux 1.0.6, Windows 1.0.6).
@@ -2643,10 +2676,11 @@ final class AppModel: ObservableObject {
             return
         }
 
-        ringtone.start(
-            settings: settings.ringtone,
-            outputDeviceUID: settings.audio.outputDeviceUID
-        )
+        let silent = direct && settings.callFilter.active(for: settings.panel.presetID)
+            && settings.callFilter.rules.first(where: { $0.matches(call.callerNumber) })?.action?.lowercased() == "silent"
+        if !silent {
+            ringtone.start(settings: settings.ringtone, outputDeviceUID: settings.audio.outputDeviceUID)
+        }
 
         incomingCallPanel.show(
             callID: call.callID,
@@ -2665,6 +2699,8 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private var pendingAutoTransfer: (id: String, target: String)?
+
     private func handle(incomingEvent event: SIPCallEvent, on lineID: String) {
         switch event {
         case .state(let state):
@@ -2674,6 +2710,14 @@ final class AppModel: ObservableObject {
                 setStatus(NSLocalizedString("Входящий", comment: "состояние линии"), on: lineID)
             case .answered:
                 mutate(lineID) { $0.phase = .active }
+                if let pending = pendingAutoTransfer, pending.id == lineID, let agent {
+                    pendingAutoTransfer = nil
+                    mutate(lineID) { $0.isTransferring = true }
+                    Task {
+                        let events = await agent.transfer(callID: lineID, to: pending.target)
+                        await consume(transfer: events, on: lineID, to: pending.target, endsConsultation: nil)
+                    }
+                }
             case .ending:
                 mutate(lineID) { $0.phase = .ending }
                 setStatus(NSLocalizedString("Завершение…", comment: "состояние линии"), on: lineID)

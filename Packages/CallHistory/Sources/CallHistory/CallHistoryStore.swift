@@ -42,9 +42,11 @@ public final class CallHistoryStore: @unchecked Sendable {
         case incoming
         case outgoing
         case missed
+        case spam
 
         public var title: String {
             switch self {
+            case .spam: return NSLocalizedString("Спам", bundle: .module, comment: "отбор в истории")
             case .all: return NSLocalizedString("Все", bundle: .module, comment: "отбор в истории звонков")
             case .incoming: return NSLocalizedString("Входящие", bundle: .module, comment: "отбор в истории звонков")
             case .outgoing: return NSLocalizedString("Исходящие", bundle: .module, comment: "отбор в истории звонков")
@@ -56,10 +58,11 @@ public final class CallHistoryStore: @unchecked Sendable {
         /// самого перечисления, снаружи сюда ничего не попадает.
         fileprivate var condition: String? {
             switch self {
-            case .all: return nil
-            case .incoming: return "direction = 0"
+            case .spam: return "outcome_code = 8"
+            case .all: return "outcome_code IS NOT 8"
+            case .incoming: return "direction = 0 AND outcome_code IS NOT 8"
             case .outgoing: return "direction = 1"
-            case .missed: return "direction = 0 AND answered_at IS NULL"
+            case .missed: return "direction = 0 AND answered_at IS NULL AND outcome_code IS NOT 8"
             }
         }
     }

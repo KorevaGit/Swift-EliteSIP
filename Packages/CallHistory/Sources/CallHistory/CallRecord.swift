@@ -60,12 +60,14 @@ public struct CallRecord: Sendable, Identifiable, Equatable {
         case declined = 6
         /// Всё остальное. Код ответа остаётся в `endReason` и в журнале.
         case failed = 7
+        case filtered = 8
 
         /// Слово в колонке длительности. Шесть слов на все неудачи, и это
         /// потолок: седьмое означало бы, что оператору предлагают различать
         /// то, на что он всё равно ответит одинаково.
         public var title: String? {
             switch self {
+            case .filtered: return NSLocalizedString("Спам", bundle: .module, comment: "исход звонка")
             case .completed: return nil
             case .missed: return NSLocalizedString("пропущен", bundle: .module, comment: "исход звонка")
             case .busy: return NSLocalizedString("занято", bundle: .module, comment: "исход звонка")
@@ -221,7 +223,7 @@ public struct CallRecord: Sendable, Identifiable, Equatable {
     ///
     /// Исходящий без ответа пропущенным не считается: его никто не пропускал,
     /// там просто не взяли трубку, и в фильтре «пропущенные» ему делать нечего.
-    public var isMissed: Bool { direction == .incoming && answeredAt == nil }
+    public var isMissed: Bool { direction == .incoming && answeredAt == nil && outcomeCode != .filtered }
 
     /// Длительность разговора — от ответа до конца, а не от начала.
     ///
@@ -254,6 +256,7 @@ public struct CallRecord: Sendable, Identifiable, Equatable {
     /// ответа — пропущенный; дальше уже то, что сказал сервер; а если он не
     /// сказал ничего (запись до миграции, обрыв без ответа) — «не ответил».
     public var outcome: Outcome {
+        if outcomeCode == .filtered { return .filtered }
         if isAnswered { return .completed }
         if direction == .incoming { return .missed }
         return outcomeCode ?? .noAnswer

@@ -751,6 +751,12 @@ public actor SIPTransactionLayer {
     /// Via и SDP. Маскирование авторизации делает файл журнала на своём пути.
     private var trace: (@Sendable (String) -> Void)?
 
+    private var observedResponse: (@Sendable (SIPResponse) -> Void)?
+
+    func setObservedResponse(_ handler: @escaping @Sendable (SIPResponse) -> Void) {
+        observedResponse = handler
+    }
+
     public func setTrace(_ sink: (@Sendable (String) -> Void)?) {
         trace = sink
     }
@@ -842,6 +848,9 @@ public actor SIPTransactionLayer {
         guard let branch = response.topVia?.branch, let cseq = response.cseq else { return }
         let key = Self.transactionKey(branch: branch, method: cseq.method)
 
+        if cseq.method != .register, clientTransactions[key] != nil || inviteTransactions[key] != nil {
+            observedResponse?(response)
+        }
         if cseq.method == .invite {
             await handleInvite(response: response, key: key)
             return

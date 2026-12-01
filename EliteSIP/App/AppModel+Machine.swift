@@ -83,6 +83,7 @@ extension AppModel {
         // увести профиль на другой адрес, а не остаться строкой в настройках.
         alignProfileAddress(previous: settings.siteAddresses)
 
+        if let transfer = config.autoTransfer { settings.autoTransfer = transfer }
         let presetChanged = !config.presetID.isEmpty && config.presetID != settings.panel.presetID
         if presetChanged {
             let was = settings.panel.presetName.isEmpty ? settings.panel.presetID : settings.panel.presetName

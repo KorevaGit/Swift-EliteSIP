@@ -21,6 +21,7 @@ public struct PresetBundle: Sendable, Equatable {
 
     /// Подписи раздач — общие для всех предустановок, со своей ревизией.
     /// `nil` — в файле их нет: панель старше или правил ещё не заводили.
+    public var callFilter: RoutingPolicy? = nil
     public var queues: QueueBlock?
 
     /// Блок подписей раздач.
@@ -74,6 +75,7 @@ public struct PresetBundle: Sendable, Equatable {
             var format: Int
             var generated_at: String
             var presets: [WireEntry]
+            var callFilter: AnyJSON?
             var queues: AnyJSON?
         }
         struct WireEntry: Decodable {
@@ -104,6 +106,10 @@ public struct PresetBundle: Sendable, Equatable {
             presets: wire.presets.map {
                 Entry(id: $0.id, name: $0.name, revision: $0.revision,
                       schemaVersion: $0.schema_version, fields: $0.fields.raw)
+            },
+            callFilter: wire.callFilter.flatMap { value in
+                guard let object = value.value as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+                return try? JSONDecoder().decode(RoutingPolicy.self, from: data)
             },
             queues: parseQueues(wire.queues?.value)
         )

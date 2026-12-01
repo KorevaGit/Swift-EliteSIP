@@ -15,6 +15,7 @@ public actor SIPUserAgent {
         /// Нам звонят. Дальше решает тот, кто это событие получил:
         /// `answerIncomingCall` или `rejectIncomingCall`.
         case incomingCall(SIPIncomingCall)
+        case screened(callID: String, number: String, name: String?, status: Int)
         /// Запрос, на который мы ответили отказом, потому что он ещё не
         /// поддерживается. Нужен, чтобы такие вещи было видно, а не только в логе.
         case unsupportedRequest(method: SIPMethod)
@@ -286,6 +287,9 @@ public actor SIPUserAgent {
     /// Обычно `nil`: сервер во внутренней сети никаким стуком не закрыт. Для
     /// удалённого профиля сюда встаёт `PortKnocker` — см. его же описание и
     /// [docs/remote-access.md](../../../../docs/remote-access.md).
+    public typealias IncomingScreen = @Sendable (String, String?, Bool) -> Int?
+    private let screenIncoming: IncomingScreen?
+    private var lastNATRefresh: MonotonicClock.Instant?
     private let pathOpener: SIPPathOpener?
 
     public init(
@@ -298,6 +302,7 @@ public actor SIPUserAgent {
         ringingLimit: Interval = SIPUserAgent.defaultRingingLimit,
         keepAliveInterval: Interval? = nil,
         sessionTimerPolicy: SIPSessionTimerPolicy = SIPSessionTimerPolicy(),
+        screenIncoming: IncomingScreen? = nil,
         pathOpener: SIPPathOpener? = nil
     ) {
         self.account = account
@@ -309,6 +314,7 @@ public actor SIPUserAgent {
         self.keepAliveInterval =
             keepAliveInterval ?? Self.defaultKeepAliveInterval(for: account.transport)
         self.sessionTimerPolicy = sessionTimerPolicy
+        self.screenIncoming = screenIncoming
         self.pathOpener = pathOpener
 
         events = SIPEventQueue(regularCapacity: Self.diagnosticEventCapacity) { count in
@@ -342,6 +348,9 @@ public actor SIPUserAgent {
         let events = events
         await transactions.setTrace { text in
             events.yield(.log(level: .debug, message: text), lane: .regular)
+        }
+        await transactions.setObservedResponse { [weak self] response in
+            Task { await self?.checkNATChange(response) }
         }
         await transactions.start()
 
@@ -562,6 +571,15 @@ public actor SIPUserAgent {
     /// каждый провал опроса кончался ровно в ту миллисекунду, когда уходил
     /// очередной REGISTER. То есть исходящий запрос открывает обратную дорогу
     /// обратно, и ждать планового обновления — значит ждать зря.
+    private func checkNATChange(_ response: SIPResponse) async {
+        guard state.isRegistered, !isStopping else { return }
+        let now = MonotonicClock.now
+        if let lastNATRefresh, (now - lastNATRefresh).seconds < 30 { return }
+        guard learnObservedEndpoint(from: response) else { return }
+        lastNATRefresh = now
+        await reregisterNow()
+    }
+
     private func checkQualifySilence() {
         guard state.isRegistered else { return }
         guard let silence = qualifyWatch.silenceIfLost(at: .now) else { return }
@@ -1957,6 +1975,14 @@ public actor SIPUserAgent {
             missing.headers.append(SIPHeaderName.userAgent, userAgentName)
             try? await transactions.respondToInvite(to: request, with: missing)
             log(.warning, "<- повторный INVITE с чужими тегами, ответили 481")
+            return
+        }
+
+        if let callID = request.callID, let status = screenIncoming?(request.from?.uri.user ?? "", request.from?.displayName, Self.requestsAutoAnswer(request)),
+           status == 480 || status == 486 {
+            let rejection = SIPResponse(statusCode: status, headers: responseHeaders(for: request, localTag: SIPToken.tag()))
+            try? await transactions.respondToInvite(to: request, with: rejection)
+            events.yield(.screened(callID: callID, number: request.from?.uri.user ?? "", name: request.from?.displayName, status: status), lane: .priority)
             return
         }
 

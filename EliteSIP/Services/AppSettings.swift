@@ -74,6 +74,8 @@ struct AppSettings: Codable, Sendable, Equatable {
 
     /// Номера для режима автоподъёма «По списку». Сравниваются с номером
     /// звонящего по цифрам. В других режимах хранится, но не действует.
+    var callFilter = RoutingPolicy()
+    var autoTransfer = RoutingPolicy()
     var autoAnswerNumbers: [AutoAnswerNumber] = []
 
     /// Прятать ли мобильный номер звонящего под маской `+7**********` — в окне
@@ -309,6 +311,8 @@ struct AppSettings: Codable, Sendable, Equatable {
         ) ?? CallGuardPolicy()
         // Незнакомое значение — выключенный автоподъём, а не сломанный файл.
         autoAnswer = (try? container.decodeIfPresent(AutoAnswerMode.self, forKey: .autoAnswer)).flatMap { $0 } ?? .off
+        callFilter = try container.decodeIfPresent(RoutingPolicy.self, forKey: .callFilter) ?? RoutingPolicy()
+        autoTransfer = try container.decodeIfPresent(RoutingPolicy.self, forKey: .autoTransfer) ?? RoutingPolicy()
         autoAnswerNumbers =
             (try? container.decodeIfPresent([AutoAnswerNumber].self, forKey: .autoAnswerNumbers)).flatMap { $0 } ?? []
         // Старый файл поля не знает — и номера от обновления открыться не должны.

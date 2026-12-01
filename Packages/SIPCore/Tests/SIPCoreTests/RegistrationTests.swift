@@ -87,6 +87,23 @@ struct RegistrationTests {
         #expect(requests[1].topVia?.hasParameter("rport") == true)
     }
 
+    @Test("Смена порта в ответе на INVITE обновляет регистрацию")
+    func refreshAfterNATChange() async {
+        let old = SIPEndpoint(host: "203.0.113.7", port: 41234)
+        let new = SIPEndpoint(host: old.host, port: 42345)
+        let server = ScriptedSIPServer { request, index in
+            if request.method == .invite { return ScriptedSIPServer.response(to: request, status: 486, observedAddress: new) }
+            return index == 0 ? ScriptedSIPServer.unauthorized(to: request, observedAddress: old)
+                : ScriptedSIPServer.registrationAccepted(to: request, observedAddress: index == 1 ? old : new)
+        }
+        let agent = makeAgent(server: server)
+        await agent.start()
+        #expect(await waitUntil { await agent.registrationState.isRegistered })
+        _ = await agent.placeCall(to: "222", offer: Data())
+        #expect(await waitUntil { server.receivedRequests.contains { $0.method == .register && $0.contacts.first?.uri.port == new.port } })
+        await agent.stop()
+    }
+
     @Test("Повторная регистрация несёт авторизацию сразу")
     func refreshUsesPreemptiveAuthorization() async throws {
         let server = ScriptedSIPServer { request, index in

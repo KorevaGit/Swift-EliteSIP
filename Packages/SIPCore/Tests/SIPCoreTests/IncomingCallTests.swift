@@ -75,12 +75,12 @@ struct IncomingCallTests {
         return ack
     }
 
-    private func registeredAgent(_ server: ScriptedSIPServer) async -> SIPUserAgent {
+    private func registeredAgent(_ server: ScriptedSIPServer, screen: SIPUserAgent.IncomingScreen? = nil) async -> SIPUserAgent {
         let agent = SIPUserAgent(
             account: testAccount(transport: server.transport),
             credentials: testCredentials,
             channel: server,
-            timers: fastTimers()
+            timers: fastTimers(), screenIncoming: screen
         )
         await agent.start()
         _ = await waitUntil { await agent.registrationState.isRegistered }
@@ -145,6 +145,18 @@ struct IncomingCallTests {
         #expect(ringing.to?.tag != nil)
         #expect(ringing.callID == "incoming-1")
         #expect(ringing.contacts.isEmpty == false, "без Contact собеседнику некуда слать ACK")
+    }
+
+    @Test("Отсев не занимает линию", arguments: [480, 486])
+    func screenedCallLeavesLineFree(status: Int) async throws {
+        let server = acceptingServer()
+        let agent = await registeredAgent(server) { number, _, _ in number == "2929" ? status : nil }
+        server.inject(request: makeInvite())
+        #expect(await waitUntil { server.sentResponses.contains { $0.statusCode == status } })
+        let pending = awaitIncomingCall(from: agent)
+        server.inject(request: makeInvite(callID: "next", from: "<sip:222@test>;tag=next", branch: "z9hG4bK-next"))
+        #expect(await pending.value?.callID == "next")
+        await agent.stop()
     }
 
     @Test("Ответ на звонок уходит 200 OK с нашим SDP")

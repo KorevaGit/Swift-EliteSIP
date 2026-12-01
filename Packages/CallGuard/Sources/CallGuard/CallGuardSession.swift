@@ -88,9 +88,8 @@ public struct CallGuardSession: Sendable {
             return reject(.wrongTarget)
         }
 
-        if policy.rejectsSyntheticEvents, attempt.isSynthetic != false {
-            return reject(attempt.isSynthetic == true ? .synthetic : .unknownSource)
-        }
+        if attempt.isSynthetic == true { return reject(.synthetic) }
+        if policy.rejectsSyntheticEvents, attempt.isSynthetic == nil { return reject(.unknownSource) }
 
         // Единственный путь приёма — мышь, поэтому движение курсора требуется
         // всегда. Клавиатурного пути нет намеренно: он не оставлял защите ни
@@ -99,12 +98,7 @@ public struct CallGuardSession: Sendable {
             return reject(.noCursorMovement)
         }
 
-        // Синтетическое нажатие, которое мы решили не отклонять, всё равно
-        // должно оказаться в отчёте: иначе слой обнаружения из документа
-        // останется без данных, ради которых он и задуман.
-        if attempt.isSynthetic == true {
-            report.acceptedSource = .synthetic
-        } else if attempt.isSynthetic == nil {
+        if attempt.isSynthetic == nil {
             report.acceptedSource = .unknown
         }
 

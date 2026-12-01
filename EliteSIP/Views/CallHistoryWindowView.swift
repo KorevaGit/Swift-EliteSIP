@@ -407,6 +407,7 @@ struct CallHistoryWindowView: View {
         case .all: return NSLocalizedString("Звонков пока не было", comment: "пустой список истории")
         case .incoming: return NSLocalizedString("Входящих в истории нет", comment: "пустой список истории")
         case .outgoing: return NSLocalizedString("Исходящих в истории нет", comment: "пустой список истории")
+        case .spam: return NSLocalizedString("Спама нет", comment: "история")
         case .missed: return NSLocalizedString("Пропущенных нет", comment: "пустой список истории")
         }
     }
@@ -559,6 +560,7 @@ struct CallOutcomeBadge: View {
     let isIncoming: Bool
     let isCompleted: Bool
     let color: Color
+    var spam = false
     var size: CGFloat = Theme.Metrics.outcomeBadgeSize
     var label: LocalizedStringKey?
 
@@ -566,8 +568,9 @@ struct CallOutcomeBadge: View {
         self.size = size
         isIncoming = record.direction == .incoming
         isCompleted = record.isAnswered
+        spam = record.outcome == .filtered
         color = Self.color(for: record)
-        label = Self.label(for: record)
+        label = spam ? "Спам" : Self.label(for: record)
     }
 
     /// Тот же значок вне списка — на кнопках фильтров.
@@ -597,6 +600,9 @@ struct CallOutcomeBadge: View {
                 Circle().strokeBorder(color, lineWidth: size / 14)
             }
 
+            if spam {
+                Text("×").font(.system(size: size * 0.75, weight: .medium)).foregroundColor(.red)
+            } else {
             CallDirectionArrow(isIncoming: isIncoming)
                 .stroke(
                     style: StrokeStyle(
@@ -610,6 +616,7 @@ struct CallOutcomeBadge: View {
                 // стрелку (Linux 1.0.8, те же #f1f1f1 / #191919).
                 .compatForeground(isCompleted ? Self.completedArrow : color)
                 .frame(width: size / 2, height: size / 2)
+            }
         }
         .frame(width: size, height: size)
         .compatAccessibilityLabel(label ?? "")
@@ -621,6 +628,7 @@ struct CallOutcomeBadge: View {
             return record.direction == .incoming
                 ? Theme.Palette.outcomeAnswered
                 : Theme.Palette.outcomeCompleted
+        case .filtered: return .red
         case .missed:
             return Theme.Palette.outcomeMissed
         case .busy, .noAnswer, .unknownNumber, .declined, .failed:
@@ -657,7 +665,9 @@ private struct FilterGlyph: View {
     let filter: CallHistoryStore.Filter
 
     var body: some View {
-        if let sample {
+        if filter == .spam {
+            Text("⊗").foregroundColor(.red)
+        } else if let sample {
             CallOutcomeBadge(
                 isIncoming: sample.isIncoming,
                 isCompleted: sample.isCompleted,
@@ -673,6 +683,7 @@ private struct FilterGlyph: View {
         switch filter {
         case .all: return nil
         case .incoming: return (true, true, Theme.Palette.outcomeAnswered)
+        case .spam: return (true, false, .red)
         case .missed: return (true, false, Theme.Palette.outcomeMissed)
         case .outgoing: return (false, true, Theme.Palette.outcomeCompleted)
         }
@@ -1323,7 +1334,7 @@ private struct CallHistoryRow: View {
                 .font(.system(size: 15, weight: .medium))
                 .compatMonospacedDigit()
                 .compatForeground(
-                    record.isMissed ? Theme.Palette.outcomeMissed : Theme.Palette.textPrimary
+                    record.outcome == .filtered ? .red : record.isMissed ? Theme.Palette.outcomeMissed : Theme.Palette.textPrimary
                 )
                 .lineLimit(1)
                 .frame(width: 112, alignment: .trailing)
@@ -1820,7 +1831,12 @@ private struct HistoryFilterSegments: NSViewRepresentable {
             }
             let arrow = NSBezierPath()
             let inset: CGFloat = 4
-            if filter == .outgoing {
+            if filter == .spam {
+                arrow.move(to: NSPoint(x: inset, y: inset))
+                arrow.line(to: NSPoint(x: side - inset, y: side - inset))
+                arrow.move(to: NSPoint(x: inset, y: side - inset))
+                arrow.line(to: NSPoint(x: side - inset, y: inset))
+            } else if filter == .outgoing {
                 arrow.move(to: NSPoint(x: inset, y: inset))
                 arrow.line(to: NSPoint(x: side - inset, y: side - inset))
                 arrow.move(to: NSPoint(x: side - inset - 3.5, y: side - inset))
@@ -1836,7 +1852,7 @@ private struct HistoryFilterSegments: NSViewRepresentable {
             arrow.lineWidth = 1.5
             arrow.lineCapStyle = .round
             arrow.lineJoinStyle = .round
-            if filter == .missed {
+            if filter == .missed || filter == .spam {
                 color.setStroke()
                 circle.lineWidth = 1.3
                 circle.stroke()

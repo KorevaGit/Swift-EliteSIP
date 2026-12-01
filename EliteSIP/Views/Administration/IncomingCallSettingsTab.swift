@@ -9,10 +9,12 @@ import SwiftUI
 /// сидя внутри закрытого раздела.
 /// Подразделы «Входящих».
 enum IncomingSettingsPage: CaseIterable, Hashable {
-    case queues, answer, protection
+    case queues, answer, protection, filter, transfer
 
     var title: String {
         switch self {
+        case .filter: NSLocalizedString("Фильтр", comment: "входящие")
+        case .transfer: NSLocalizedString("Автоперевод", comment: "входящие")
         case .queues: NSLocalizedString("Очереди", comment: "подраздел «Входящих»")
         case .answer: NSLocalizedString("Приём", comment: "подраздел «Входящих»")
         case .protection: NSLocalizedString("Защита", comment: "подраздел «Входящих»")
@@ -37,7 +39,7 @@ struct IncomingSettingsPages: View {
         }
         .labelsHidden()
         .pickerStyle(.segmented)
-        .frame(maxWidth: 320, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, Theme.Metrics.tightSpacing)
 
         IncomingCallSettingsTab(page: page)
@@ -110,6 +112,8 @@ struct IncomingCallSettingsTab: View {
         case .queues: QueueSettingsTab()
         case .answer: answerPage
         case .protection: guardPage
+        case .filter: RoutingSettingsView(isTransfer: false)
+        case .transfer: RoutingSettingsView(isTransfer: true)
         }
     }
 
@@ -367,10 +371,10 @@ struct IncomingCallSettingsTab: View {
 
             SettingsNote(tuningNote)
 
-            SettingsToggleRow("Отклонять синтетические нажатия", isOn: policy.rejectsSyntheticEvents)
+            SettingsToggleRow("Отклонять нажатия с неизвестным источником", isOn: policy.rejectsSyntheticEvents)
 
             SettingsHint("""
-                Признак подделывается, поэтому по умолчанию он только пишется в отчёт.
+                Распознанное программное нажатие отклоняется. После него оператор может ответить мышью.
                 """)
         }
         .disabled(!isGuardOn)

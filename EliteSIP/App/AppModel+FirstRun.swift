@@ -255,6 +255,7 @@ extension AppModel {
         settings.panel.installationID = setup.installationID
         settings.panel.channelKey = setup.channelKey
         settings.panel.machineKey = setup.machineKey
+        if let transfer = config.autoTransfer { settings.autoTransfer = transfer }
         settings.panel.appliedConfigRevision = config.revision
         settings.panel.presetID = config.presetID
         settings.panel.presetName = config.presetName

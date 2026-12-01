@@ -85,6 +85,7 @@ struct SIPCheck {
                     print("   состояние: \(describe(state))")
                 case .log(let level, let message):
                     print("   [\(level.rawValue)] \(message)")
+                case let .screened(_, _, _, status): print("Фильтр входящих: \(status)")
                 case .incomingCall(let call):
                     print("← входящий от \(call.displayNumber) на \(call.calledNumber)")
                     await incoming.deliver(call)

@@ -208,11 +208,7 @@ enum IncomingCallSubject: Equatable {
     ///
     /// - Returns: маска или `nil`, если номер не мобильный.
     static func masked(_ number: String) -> String? {
-        let digits = Self.digits(number)
-        guard digits.count == 11 else { return nil }
-        guard digits.first == "7" || digits.first == "8" else { return nil }
-        guard digits.dropFirst().first == "9" else { return nil }
-        return "+7" + String(repeating: "*", count: digits.count - 1)
+        RoutingRule.category(number) == "mobile" ? "+7**********" : nil
     }
 
     /// Номер входящего в том виде, в каком его видит менеджер.
@@ -332,7 +328,7 @@ struct IncomingCallView: View {
     let subject: IncomingCallSubject
     let challenge: CallGuardChallenge
     let isGuarded: Bool
-    let onAttempt: @MainActor (Character) -> Void
+    let onAttempt: @MainActor (Character, Bool?) -> Void
     let onDecline: @MainActor () -> Void
 
     @EnvironmentObject private var panel: IncomingCallPanel
@@ -604,9 +600,9 @@ struct IncomingCallView: View {
             // нажатие не оставляет защите ни одного признака живого человека, и
             // отдельного пути для него здесь нет.
             ForEach(challenge.targets, id: \.self) { target in
-                DigitTargetButton(digit: target) {
-                    onAttempt(target)
-                }
+                DigitTargetButton(digit: target, action: {})
+                    .overlay(AnswerClickSurface { onAttempt(target, $0) })
+                    .compatAccessibilityHidden(true)
             }
         }
     }
@@ -632,9 +628,8 @@ struct IncomingCallView: View {
                 icon: "Lucide/phone",
                 surface: .answer,
                 pulses: true
-            ) {
-                onAttempt(challenge.answer)
-            }
+            ) {}
+            .overlay(AnswerClickSurface { onAttempt(challenge.answer, $0) })
             // У цели приёма намеренно нет действия доступности: `AXPress`
             // нажимает элемент вообще без событий мыши, и ни одна проверка
             // живого человека при этом не выполняется. Цена — недоступность
@@ -796,4 +791,37 @@ struct WindowDragHandle: NSViewRepresentable {
             }
         }
     }
+}
+
+/// Судим по событиям конкретной кнопки. SwiftUI может выполнить действие позже,
+/// когда NSApp.currentEvent уже указывает на другое событие.
+private struct AnswerClickSurface: NSViewRepresentable {
+    let action: (Bool?) -> Void
+
+    final class Surface: NSView {
+        var action: ((Bool?) -> Void)?
+        private var down: NSEvent?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func mouseDown(with event: NSEvent) { down = event }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let press = down else { return }
+            down = nil
+            guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            let sources = [press, event].compactMap { $0.cgEvent?.getIntegerValueField(.eventSourceStateID) }
+            let synthetic = sources.contains { $0 != Int64(CGEventSourceStateID.hidSystemState.rawValue)
+                && $0 != Int64(CGEventSourceStateID.combinedSessionState.rawValue) }
+            action?(synthetic ? true : (sources.count == 2 ? false : nil))
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface {
+        let surface = Surface()
+        surface.setAccessibilityElement(false)
+        surface.action = action
+        return surface
+    }
+    func updateNSView(_ view: Surface, context: Context) { view.action = action }
 }

@@ -247,21 +247,6 @@ struct CallGuardSessionTests {
         #expect(session.evaluate(attempt: mouseAttempt(on: session, after: 2000)) == .rejected(.noCursorMovement))
     }
 
-    @Test("Синтетическое нажатие по умолчанию проходит, но остаётся в отчёте")
-    func recordsSyntheticWithoutRejecting() {
-        var session = session()
-        moveCursorLikeHuman(&session)
-
-        let verdict = session.evaluate(attempt: mouseAttempt(on: session, after: 2000, isSynthetic: true))
-
-        // Признак подделывается, поэтому он не барьер. Но у честного оператора
-        // он не встречается никогда — значит место ему в телеметрии.
-        #expect(verdict == .accepted)
-        #expect(session.report.acceptedSource == .synthetic)
-        #expect(session.report.rejectedAttempts == 0)
-        #expect(session.report.looksAutomated)
-    }
-
     @Test("Неизвестный источник учитывается отдельно и отклоняется при строгой проверке", arguments: [false, true])
     func unknownSource(strict: Bool) {
         var policy = CallGuardPolicy()
@@ -274,15 +259,19 @@ struct CallGuardSessionTests {
         #expect(!session.report.looksAutomated)
     }
 
-    @Test("Со включённым отсевом синтетическое нажатие не проходит")
-    func rejectsSyntheticWhenAsked() {
+    @Test("После синтетического клика менеджер может ответить", arguments: [false, true], [1, 4])
+    func acceptsHumanAfterSynthetic(strict: Bool, targets: Int) {
         var policy = CallGuardPolicy()
-        policy.rejectsSyntheticEvents = true
+        policy.rejectsSyntheticEvents = strict
+        policy.targetCount = targets
         var session = session(policy: policy)
         moveCursorLikeHuman(&session)
 
         let verdict = session.evaluate(attempt: mouseAttempt(on: session, after: 2000, isSynthetic: true))
         #expect(verdict == .rejected(.synthetic))
+        let human = mouseAttempt(on: session, after: 2100)
+        #expect(session.evaluate(attempt: human) == .accepted)
+        #expect(session.report.rejectedAttempts == 1)
     }
 
     @Test("Выключенная защита принимает даже мгновенный синтетический клик")
