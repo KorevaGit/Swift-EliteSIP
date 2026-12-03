@@ -184,6 +184,10 @@ public final class VoiceAudioEngine: @unchecked Sendable {
         /// по себе не говорит, какой из форматов не подошёл, и без шага
         /// приходится гадать.
         case engineFailed(step: String, reason: String)
+        /// Открытие звукового тракта не завершилось в отведённый срок.
+        case startTimedOut(seconds: Int)
+        /// Предыдущая попытка открыть это устройство всё ещё висит в системе.
+        case deviceHung
 
         public var errorDescription: String? {
             switch self {
@@ -206,6 +210,10 @@ public final class VoiceAudioEngine: @unchecked Sendable {
                 "Выбранное звуковое устройство недоступно (\(uid))."
             case .engineFailed(let step, let reason):
                 "Звуковой движок не запустился на шаге «\(step)»: \(reason)"
+            case .startTimedOut(let seconds):
+                "Гарнитура не ответила за \(seconds) с — звуковое устройство зависло в системе."
+            case .deviceHung:
+                "Гарнитура не отвечает в системе: прежнее открытие ещё не вернулось."
             }
         }
     }
@@ -233,6 +241,8 @@ public final class VoiceAudioEngine: @unchecked Sendable {
         case microphoneUnavailable(reason: String)
         /// Микрофон вернулся, тракт снова двусторонний.
         case microphoneRestored
+        /// Микрофон открыт, но не отдаёт кадры захвата: устройство зависло.
+        case inputStalled(deviceName: String)
     }
 
     /// Обработчики разговора — все под одним замком.
@@ -340,8 +350,14 @@ public final class VoiceAudioEngine: @unchecked Sendable {
     /// Формат выхода, на котором собран граф без микрофона.
     private var builtPlaybackFormat: AVAudioFormat?
 
-    /// Такт тишины в линию, пока микрофона нет. Только поток кодирования.
+    /// Такт тишины в линию, пока микрофона нет или захват завис. Только поток кодирования.
     private var silenceClock: (start: UInt64, sent: Int)?
+    /// Детектор зависания захвата (>200 мс — тишина в RTP, >=2,5 с — `.inputStalled`).
+    private let captureStallLock = UnfairLock(initialState: CaptureStallWatch(now: DispatchTime.now().uptimeNanoseconds))
+    /// Имя текущего микрофона для события `.inputStalled` без обращения к HAL с потока кодирования.
+    private let cachedInputDeviceName = UnfairLock(initialState: "")
+    /// Последнее увиденное потоком кодирования число захваченных отсчётов.
+    private var lastSeenCapturedSamples = 0
     private var sourceNode: AVAudioSourceNode?
     private var cueNode: AVAudioSourceNode?
 
@@ -1528,6 +1544,7 @@ public final class VoiceAudioEngine: @unchecked Sendable {
 
     private func reportRoute() {
         let route = self.route
+        cachedInputDeviceName.withLock { $0 = route.input?.name ?? "" }
         guard route != lastRoute else { return }
         lastRoute = route
         onDiagnostic?("маршрут: \(route.summary)")
@@ -1819,6 +1836,9 @@ public final class VoiceAudioEngine: @unchecked Sendable {
             state.formats = (source: monoInputFormat, destination: captureFormat)
             state.generation += 1
         }
+        let inputName = route.input?.name ?? ""
+        cachedInputDeviceName.withLock { $0 = inputName }
+        captureStallLock.withLock { $0.reset(at: DispatchTime.now().uptimeNanoseconds) }
 
         if inputFormat.channelCount > 1 {
             onDiagnostic?("вход многоканальный (\(inputFormat.channelCount)), беру канал 0")
@@ -1904,6 +1924,9 @@ public final class VoiceAudioEngine: @unchecked Sendable {
     private func startEncoding() {
         isEncoding.withLock { $0 = true }
         while encodeExited.wait(timeout: .now()) == .success {}
+        silenceClock = nil
+        lastSeenCapturedSamples = captureLock.withLock { $0.capturedSamples }
+        captureStallLock.withLock { $0.reset(at: DispatchTime.now().uptimeNanoseconds) }
 
         let thread = Thread { [weak self, encodeExited] in
             defer { encodeExited.signal() }
@@ -1915,10 +1938,9 @@ public final class VoiceAudioEngine: @unchecked Sendable {
                     self.encodeSilenceIfDue()
                     continue
                 }
-                self.silenceClock = nil
-                self.captureSignal.wait()
+                _ = self.captureSignal.wait(timeout: .now() + .milliseconds(20))
                 guard self.isEncoding.withLock({ $0 }) else { return }
-                self.encodePendingCapture()
+                self.stepCaptureOrStall()
             }
         }
         thread.name = "com.elite.EliteSIP.audio-encode"
@@ -1951,6 +1973,49 @@ public final class VoiceAudioEngine: @unchecked Sendable {
         clock.sent += due
         silenceClock = clock
         levelLock.withLock { $0.inputPeak = 0 }
+    }
+
+    private func stepCaptureOrStall() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let capturedTotal = captureLock.withLock { $0.capturedSamples }
+        if capturedTotal != lastSeenCapturedSamples {
+            lastSeenCapturedSamples = capturedTotal
+            let (recovered, wasStalled) = captureStallLock.withLock { watch -> (Bool, Bool) in
+                let stalled = watch.isStalled
+                let filled = watch.recordCapture(at: now)
+                return (filled, stalled)
+            }
+            if recovered {
+                onDiagnostic?("микрофон снова отдаёт кадры")
+            }
+            if wasStalled {
+                let emit = onEvent
+                DispatchQueue.global(qos: .userInitiated).async {
+                    emit?(.microphoneRestored)
+                }
+            }
+            silenceClock = nil
+            encodePendingCapture()
+            return
+        }
+
+        let captureActive = captureConversion.withLock { $0.converter != nil }
+        let evaluation = captureStallLock.withLock { $0.evaluate(at: now, captureActive: captureActive) }
+        if evaluation.didEnterSilenceFill {
+            silenceClock = nil
+            onDiagnostic?("микрофон не отдаёт кадры более 200 мс — в линию идёт тишина")
+        }
+        if evaluation.shouldPaceSilence {
+            encodeSilenceIfDue()
+        }
+        if evaluation.shouldReportStall {
+            let name = cachedInputDeviceName.withLock { $0 }
+            onDiagnostic?("микрофон «\(name)» не отдаёт кадры — устройство не отвечает в системе")
+            let emit = onEvent
+            DispatchQueue.global(qos: .userInitiated).async {
+                emit?(.inputStalled(deviceName: name))
+            }
+        }
     }
 
     private func encodePendingCapture() {

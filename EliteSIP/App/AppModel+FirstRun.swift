@@ -263,6 +263,7 @@ extension AppModel {
         settings.panel.appliedAt = setup.preset == nil ? nil : Date()
         settings.panel.mode = .managed
         settings.panel.lockedWorkFormat = lockedWorkFormat(of: config)
+        settings.panel.sleepPolicy = config.sleepPolicy
 
         // Управляемые поля — той же дорогой, что и файл предустановок.
         // Предустановки не оказалось в файле — применится первым же опросом.

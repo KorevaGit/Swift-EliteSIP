@@ -65,6 +65,11 @@ public struct ManagedFields: Sendable, Equatable {
     /// принимает панель, а не машина.
     public var masksMobileNumbers: Bool?
 
+    /// Ставить ли активный разговор на удержание при обрыве аудиоустройства на
+    /// время восстановления. Управляется только из предустановки Spark, по
+    /// умолчанию выключено (`false`).
+    public var autoHoldOnAudioFailure: Bool = false
+
     // MARK: - Блоки
 
     public struct DTMF: Sendable, Equatable, Decodable {
@@ -169,6 +174,7 @@ public struct ManagedFields: Sendable, Equatable {
         fields.autoAnswer = root["autoAnswer"] as? String
         fields.autoAnswerNumbers = root["autoAnswerNumbers"] as? [String]
         fields.masksMobileNumbers = root["masksMobileNumbers"] as? Bool
+        fields.autoHoldOnAudioFailure = Self.strictBool(root["autoHoldOnAudioFailure"]) == true
 
         return fields
     }
@@ -178,6 +184,13 @@ public struct ManagedFields: Sendable, Equatable {
         guard let value, !(value is NSNull) else { return nil }
         guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func strictBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID()
+        else { return nil }
+        return number.boolValue
     }
 
     public init() {}

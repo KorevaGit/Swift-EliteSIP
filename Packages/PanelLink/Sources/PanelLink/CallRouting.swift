@@ -90,4 +90,10 @@ public struct RoutingPolicy: Codable, Equatable, Sendable {
     }
 
     public func active(for preset: String) -> Bool { presets?.contains(preset) ?? (enabled == true) }
+
+    /// Первое действующее подходящее действие фильтра (`reject`, `skip`, `silent`) или `nil`.
+    public func filterAction(for caller: String, preset: String, now: Date = Date()) -> String? {
+        guard active(for: preset) else { return nil }
+        return rules.first(where: { $0.matches(caller, now: now) })?.action?.lowercased()
+    }
 }

@@ -159,6 +159,37 @@ struct IncomingCallTests {
         await agent.stop()
     }
 
+    @Test("Отсев получает подпись линии АТС и отличает её от X-Autoanswer")
+    func screeningDistinguishesLineLabelFromAutoAnswer() async throws {
+        let server = acceptingServer()
+        let agent = await registeredAgent(server) { number, name, autoAnswer in
+            guard !autoAnswer, number == "74991234567", name == "Входящий на HR Ростелеком связь" else {
+                return nil
+            }
+            return 486
+        }
+
+        server.inject(request: makeInvite(
+            callID: "hr-direct",
+            from: "\"Входящий на HR Ростелеком связь\" <sip:74991234567@test>;tag=hr1",
+            branch: "z9hG4bK-hr1"
+        ))
+        #expect(await waitUntil { server.sentResponses.contains { $0.callID == "hr-direct" && $0.statusCode == 486 } })
+
+        let pending = awaitIncomingCall(from: agent)
+        var distribution = makeInvite(
+            callID: "hr-queue",
+            from: "\"Входящий на HR Ростелеком связь\" <sip:74991234567@test>;tag=hr2",
+            branch: "z9hG4bK-hr2"
+        )
+        distribution.headers.append("X-Autoanswer", "TRUE")
+        server.inject(request: distribution)
+        let incoming = try #require(await pending.value)
+        #expect(incoming.callID == "hr-queue")
+        #expect(incoming.requestsAutoAnswer)
+        await agent.stop()
+    }
+
     @Test("Ответ на звонок уходит 200 OK с нашим SDP")
     func answersWithSDP() async throws {
         let server = acceptingServer()

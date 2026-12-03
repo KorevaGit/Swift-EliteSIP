@@ -174,6 +174,21 @@ struct AudioTab: View {
             )
         }
 
+        SettingsSection("Восстановление звука", icon: "refresh-cw") {
+            SettingsToggleRow(
+                "Направлять новые звонки коллегам во время ремонта",
+                icon: "arrow-left-right",
+                hint: NSLocalizedString(
+                    "При восстановлении звука EliteSIP кратковременно отвечает «Занято» (SIP 486), чтобы АТС могла передать вызов другому оператору.",
+                    comment: "подсказка восстановления звука"
+                ),
+                isOn: Binding(
+                    get: { model.settings.audio.rejectIncomingDuringAudioRecovery },
+                    set: { model.settings.audio.rejectIncomingDuringAudioRecovery = $0 }
+                )
+            )
+        }
+
         SettingsSection("Самопроверка", icon: "mic-vocal") {
             SettingsButtonsRow {
                 if model.isSelfTestRunning {

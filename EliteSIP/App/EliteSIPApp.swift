@@ -112,7 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// значит окно входящего, которое появляется с опозданием и не исчезает,
     /// когда вызов уже забрал другой агент очереди. Сон дисплея и системы
     /// при этом не запрещается.
-    private var appNapOptOut: NSObjectProtocol?
+    /// Удерживает отказ от App Nap и запрет автоматического сна по `SleepPolicy`.
+    private var sleepGuard: SleepGuard?
+    private var sleepPolicyWatch: AnyCancellable?
+    private var sleepPolicyTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Первым делом: отметка сеанса для `X-EliteSIP-Unclean-Exit`.
@@ -122,10 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.runtimeDiagnostics.start(model: model)
         UpdateService.reportInstalledVersionIfChanged()
         LoginItem.applyDefaultIfNeeded { [model] message in model.append(level: .warning, message: message) }
-        appNapOptOut = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-            reason: "SIP-регистрация и входящие вызовы"
-        )
+        sleepGuard = SleepGuard { [model] message in
+            model.append(level: .info, message: message)
+        }
+        startSleepPolicyMonitoring()
         // Тема — до первого окна: иначе панель успевает нарисоваться в
         // системном оформлении и перекрашивается уже на глазах.
         NSApp.appearance = model.settings.appearance.appKitAppearance
@@ -595,6 +598,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func deregisterBeforeRestart(then done: @escaping () -> Void) {
+        // не переводится: причина завершения для журнала Spark
         ClientEventLog.shared.noteShutdown("установка обновления")
         Task { @MainActor in
             await self.disconnectAtMost(seconds: 2)
@@ -733,8 +737,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @MainActor
+    private func startSleepPolicyMonitoring() {
+        // CombineLatest получает новые значения прямо из события (Published шлёт на willSet).
+        sleepPolicyWatch = Publishers.CombineLatest3(
+            model.$isOfflineByChoice,
+            model.$registration,
+            model.$settings.map { ($0.panel.mode, $0.panel.sleepPolicy) }
+        ).sink { [weak self] offlineByChoice, registration, panel in
+            self?.applySleepPolicy(offlineByChoice: offlineByChoice, registered: registration.isRegistered,
+                                   mode: panel.0, policy: panel.1)
+        }
+        // Раз в 15 секунд перепроверяем границы `work_hours`.
+        sleepPolicyTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.applySleepPolicy(offlineByChoice: self.model.isOfflineByChoice,
+                                      registered: self.model.registration.isRegistered,
+                                      mode: self.model.settings.panel.mode,
+                                      policy: self.model.settings.panel.sleepPolicy)
+            }
+        }
+    }
+
+    private func applySleepPolicy(offlineByChoice: Bool, registered: Bool,
+                                  mode: AppSettings.PanelSettings.Mode, policy: SleepPolicy?) {
+        let active = mode == .managed ? policy : nil
+        let hold = if let active, active.isValid {
+            active.shouldHold(offlineByChoice: offlineByChoice, registered: registered)
+        } else {
+            !offlineByChoice
+        }
+        sleepGuard?.update(hold: hold)
+    }
+
     private func tearDownAndExit() async {
+        sleepPolicyTimer?.invalidate()
+        sleepPolicyTimer = nil
+        sleepPolicyWatch = nil
+        sleepGuard?.stop()
+        sleepGuard = nil
         model.append(level: .info, message: "выход: снимаем регистрацию")
+        // не переводится: причина завершения для журнала Spark
         ClientEventLog.shared.noteShutdown("выход из приложения")
 
         await self.disconnectAtMost(seconds: 2)

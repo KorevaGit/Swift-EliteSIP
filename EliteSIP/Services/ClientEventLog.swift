@@ -15,10 +15,14 @@ import SIPCore
 /// положено видеть историю звонков.
 @MainActor
 final class ClientEventLog {
+    // не переводится: события журнала машины для Spark и строки журнала приложения
 
     static let shared = ClientEventLog()
 
-    enum Kind: String, Codable { case registration, call, config, error, connection, update }
+    enum Kind: String, Codable {
+        case registration, call, config, error, connection, update, audio
+        case audioRepair = "audio_repair"
+    }
     enum Level: String, Codable { case info, warning, error }
 
     struct Event: Codable, Equatable {

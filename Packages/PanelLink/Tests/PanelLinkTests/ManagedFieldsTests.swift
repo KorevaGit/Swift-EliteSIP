@@ -172,6 +172,15 @@ struct ManagedFieldsTests {
         #expect(parse(#"{"masksMobileNumbers":"false"}"#).masksMobileNumbers == nil)
     }
 
+    @Test("удержание при обрыве аудио: true, false, отсутствие и неверный тип")
+    func parsesAutoHoldOnAudioFailure() {
+        #expect(parse(#"{"autoHoldOnAudioFailure":true}"#).autoHoldOnAudioFailure == true)
+        #expect(parse(#"{"autoHoldOnAudioFailure":false}"#).autoHoldOnAudioFailure == false)
+        #expect(parse(#"{"transport":"udp"}"#).autoHoldOnAudioFailure == false)
+        #expect(parse(#"{"autoHoldOnAudioFailure":"true"}"#).autoHoldOnAudioFailure == false)
+        #expect(parse(#"{"autoHoldOnAudioFailure":1}"#).autoHoldOnAudioFailure == false)
+    }
+
     /// Проверка на том же файле, что приезжает с боевой панели: разбор обязан
     /// сходиться не с придуманным JSON, а с настоящим.
     @Test("поля из настоящего файла предустановок разбираются")

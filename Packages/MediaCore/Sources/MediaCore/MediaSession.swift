@@ -117,7 +117,7 @@ public final class MediaSession: @unchecked Sendable {
     /// вместе с ней.
     private var token: VoiceAudioBus.Token { ObjectIdentifier(self) }
     /// Под какие настройки поднимать тракт, когда эта линия его получит.
-    private let audioConfiguration: VoiceAudioEngine.Configuration
+    private let audioConfiguration: UnfairLock<VoiceAudioEngine.Configuration>
 
     /// Состояние звука этой линии, пока тракт у кого-то другого.
     ///
@@ -213,7 +213,7 @@ public final class MediaSession: @unchecked Sendable {
             codec: negotiated.codec,
             packetTimeMilliseconds: negotiated.packetTimeMilliseconds
         )
-        audioConfiguration = VoiceAudioEngine.Configuration(
+        let initialAudioConfiguration = VoiceAudioEngine.Configuration(
             codec: negotiated.codec,
             packetTimeMilliseconds: negotiated.packetTimeMilliseconds,
             inputDeviceUID: inputDeviceUID,
@@ -226,7 +226,8 @@ public final class MediaSession: @unchecked Sendable {
             levelsReceive: levelsReceive,
             allowsPlaybackOnly: true
         )
-        self.bus = try bus ?? VoiceAudioBus(configuration: audioConfiguration)
+        audioConfiguration = UnfairLock(initialState: initialAudioConfiguration)
+        self.bus = try bus ?? VoiceAudioBus(configuration: initialAudioConfiguration)
         transport = UnfairLock(
             initialState: try Self.makeTransport(negotiated: negotiated, localPort: localPort)
         )
@@ -247,10 +248,10 @@ public final class MediaSession: @unchecked Sendable {
         // засева первый же захват тракта вернул бы единицу поверх выбранного.
         // Берётся из конфигурации, потому что границы проверила уже она.
         audio.withLock { state in
-            state.microphoneGain = audioConfiguration.microphoneGain
-            state.playbackVolume = audioConfiguration.playbackVolume
-            state.suppressesBackgroundVoices = audioConfiguration.suppressesBackgroundVoices
-            state.levelsReceive = audioConfiguration.levelsReceive
+            state.microphoneGain = initialAudioConfiguration.microphoneGain
+            state.playbackVolume = initialAudioConfiguration.playbackVolume
+            state.suppressesBackgroundVoices = initialAudioConfiguration.suppressesBackgroundVoices
+            state.levelsReceive = initialAudioConfiguration.levelsReceive
         }
     }
 
@@ -337,7 +338,12 @@ public final class MediaSession: @unchecked Sendable {
     private func makeHandlers() -> VoiceAudioBus.Handlers {
         var handlers = VoiceAudioBus.Handlers()
         handlers.diagnostic = { [weak self] message in self?.onDiagnostic?(message) }
-        handlers.event = { [weak self] event in self?.onAudioEvent?(event) }
+        handlers.event = { [weak self] event in
+            if case .broken = event {
+                self?.isAudioRunning.withLock { $0 = false }
+            }
+            self?.onAudioEvent?(event)
+        }
         handlers.decodedSamples = { [weak self] samples in self?.onDecodedSamples?(samples) }
 
         handlers.encodedFrame = { [weak self] frame in
@@ -372,7 +378,12 @@ public final class MediaSession: @unchecked Sendable {
 
     /// Забирает общий тракт себе и запускает его.
     private func claimAudio() throws {
-        try bus.claim(token, configuration: audioConfiguration, handlers: makeHandlers())
+        let config = audioConfiguration.withLock { $0 }
+        try bus.claim(token, configuration: config, handlers: makeHandlers())
+        syncLiveAudioState()
+    }
+
+    private func syncLiveAudioState() {
         // Всё, что накопилось на линии, пока звука у неё не было, досылается
         // сразу: mute, поставленный на фоновой линии, обязан пережить возврат.
         let (muted, gain, volume, suppresses, levels) = audio.withLock {
@@ -390,6 +401,46 @@ public final class MediaSession: @unchecked Sendable {
                 state.usesEchoCancellation = engine.usesEchoCancellation
             }
         }
+    }
+
+    /// Есть ли зависшее открытие устройства на шине.
+    public var isAudioDeviceHung: Bool { bus.isDeviceHung }
+
+    /// Зависло ли открытие указанной пары устройств.
+    public func isAudioDeviceHung(inputUID: String?, outputUID: String?) -> Bool {
+        bus.isDeviceHung(inputUID: inputUID, outputUID: outputUID)
+    }
+
+    /// Переключает звуковые устройства линии с полным перезапуском тракта
+    /// (например, переход на встроенный запасной звук после сбоя гарнитуры).
+    public func switchAudioDevices(inputDeviceUID: String?, outputDeviceUID: String?) throws {
+        let updated = updatedAudioConfiguration(inputDeviceUID: inputDeviceUID, outputDeviceUID: outputDeviceUID)
+        audioConfiguration.withLock { $0 = updated }
+        try claimAudio()
+        isAudioRunning.withLock { $0 = true }
+    }
+
+    /// Бесшовно пробует новый маршрут, не отключая текущий рабочий тракт при отказе или таймауте.
+    public func trySwitchAudioRoute(inputDeviceUID: String?, outputDeviceUID: String?) throws -> Bool {
+        let updated = updatedAudioConfiguration(inputDeviceUID: inputDeviceUID, outputDeviceUID: outputDeviceUID)
+        let switched = try bus.trySwitchRoute(token, configuration: updated, handlers: makeHandlers())
+        guard switched else { return false }
+        audioConfiguration.withLock { $0 = updated }
+        isAudioRunning.withLock { $0 = true }
+        syncLiveAudioState()
+        return true
+    }
+
+    private func updatedAudioConfiguration(inputDeviceUID: String?, outputDeviceUID: String?) -> VoiceAudioEngine.Configuration {
+        var config = audioConfiguration.withLock { $0 }
+        let live = audio.withLock { $0 }
+        config.inputDeviceUID = inputDeviceUID
+        config.outputDeviceUID = outputDeviceUID
+        config.microphoneGain = live.microphoneGain
+        config.playbackVolume = live.playbackVolume
+        config.suppressesBackgroundVoices = live.suppressesBackgroundVoices
+        config.levelsReceive = live.levelsReceive
+        return config
     }
 
     /// Отпускает общий тракт, запомнив то, что после этого спросить будет не у
@@ -429,12 +480,18 @@ public final class MediaSession: @unchecked Sendable {
 
     private let isTransportOpen = UnfairLock(initialState: false)
 
-    /// Забирает звуковую карту. При отказе сессия останавливается целиком.
-    private func startAudio() throws {
+    /// Забирает звуковую карту. При `keepTransportOnFailure == false`
+    /// останавливает сессию целиком; при `true` оставляет RTP/RTCP сокеты
+    /// открытыми для восстановления звука без обрыва звонка.
+    private func startAudio(keepTransportOnFailure: Bool = false) throws {
         do {
             try claimAudio()
         } catch {
-            stop()
+            if keepTransportOnFailure {
+                isAudioRunning.withLock { $0 = false }
+            } else {
+                stop()
+            }
             throw error
         }
         isAudioRunning.withLock { $0 = true }
@@ -445,11 +502,80 @@ public final class MediaSession: @unchecked Sendable {
     /// Разговор не ждёт драйвера: сигнализация и экран идут своим чередом,
     /// а звук догоняет. Зависшее открытие устройства держит только эту
     /// задачу, а не 200 OK и не отбой.
-    public func startAudioWithoutBlocking() async throws {
+    public func startAudioWithoutBlocking(keepTransportOnFailure: Bool = false) async throws {
         openTransport()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             Self.lifecycle.async { [self] in
-                continuation.resume(with: Result { try startAudio() })
+                continuation.resume(with: Result {
+                    try startAudio(keepTransportOnFailure: keepTransportOnFailure)
+                })
+            }
+        }
+    }
+
+    /// Повторно открывает звуковой тракт на очереди подъёма, не закрывая RTP.
+    ///
+    /// В отличие от `resumeAudio()` не пропускает вызов при живом владении —
+    /// нужно при восстановлении после `.broken`, когда токен мог остаться на
+    /// сломанном движке.
+    public func reopenAudioWithoutBlocking() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            Self.lifecycle.async { [self] in
+                continuation.resume(with: Result {
+                    do {
+                        try claimAudio()
+                        isAudioRunning.withLock { $0 = true }
+                    } catch {
+                        isAudioRunning.withLock { $0 = false }
+                        throw error
+                    }
+                })
+            }
+        }
+    }
+
+    /// Переводит разговор на указанную пару устройств на очереди подъёма.
+    /// При отказе возвращает прежнюю конфигурацию и оставляет RTP открытым.
+    public func switchAudioDevicesWithoutBlocking(
+        inputDeviceUID: String?,
+        outputDeviceUID: String?
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            Self.lifecycle.async { [self] in
+                continuation.resume(with: Result {
+                    let previous = audioConfiguration.withLock { $0 }
+                    let updated = updatedAudioConfiguration(
+                        inputDeviceUID: inputDeviceUID,
+                        outputDeviceUID: outputDeviceUID
+                    )
+                    audioConfiguration.withLock { $0 = updated }
+                    do {
+                        try claimAudio()
+                        isAudioRunning.withLock { $0 = true }
+                    } catch {
+                        audioConfiguration.withLock { $0 = previous }
+                        isAudioRunning.withLock { $0 = false }
+                        throw error
+                    }
+                })
+            }
+        }
+    }
+
+    /// Бесшовно пробует вернуть разговор на гарнитуру на очереди подъёма.
+    /// При отказе или таймауте текущий рабочий запасной тракт не прерывается.
+    public func trySwitchAudioRouteWithoutBlocking(
+        inputDeviceUID: String?,
+        outputDeviceUID: String?
+    ) async throws -> Bool {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            Self.lifecycle.async { [self] in
+                continuation.resume(with: Result {
+                    try trySwitchAudioRoute(
+                        inputDeviceUID: inputDeviceUID,
+                        outputDeviceUID: outputDeviceUID
+                    )
+                })
             }
         }
     }

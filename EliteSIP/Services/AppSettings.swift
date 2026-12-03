@@ -681,6 +681,11 @@ struct AppSettings: Codable, Sendable, Equatable {
         /// (`AudioSettings.MicrophoneMuted`, 23 октября 2026).
         var microphoneMuted: Bool = false
 
+        /// Отвечать «Занято» (SIP 486) на новые входящие в первые 12 секунд
+        /// восстановления звука, чтобы АТС могла передать вызов другому оператору.
+        /// По умолчанию выключено — включается явно в «Настройках → Звук».
+        var rejectIncomingDuringAudioRecovery: Bool = false
+
         init(
             inputDeviceUID: String? = nil,
             outputDeviceUID: String? = nil,
@@ -692,7 +697,8 @@ struct AppSettings: Codable, Sendable, Equatable {
             playbackVolume: Double = 1,
             backgroundVoiceSuppression: Bool = true,
             receiveLeveling: Bool = false,
-            microphoneMuted: Bool = false
+            microphoneMuted: Bool = false,
+            rejectIncomingDuringAudioRecovery: Bool = false
         ) {
             self.inputDeviceUID = inputDeviceUID
             self.outputDeviceUID = outputDeviceUID
@@ -705,6 +711,7 @@ struct AppSettings: Codable, Sendable, Equatable {
             self.backgroundVoiceSuppression = backgroundVoiceSuppression
             self.receiveLeveling = receiveLeveling
             self.microphoneMuted = microphoneMuted
+            self.rejectIncomingDuringAudioRecovery = rejectIncomingDuringAudioRecovery
         }
 
         init(from decoder: Decoder) throws {
@@ -728,6 +735,8 @@ struct AppSettings: Codable, Sendable, Equatable {
                 try container.decodeIfPresent(Bool.self, forKey: .backgroundVoiceSuppression) ?? true
             receiveLeveling = try container.decodeIfPresent(Bool.self, forKey: .receiveLeveling) ?? false
             microphoneMuted = try container.decodeIfPresent(Bool.self, forKey: .microphoneMuted) ?? false
+            rejectIncomingDuringAudioRecovery =
+                try container.decodeIfPresent(Bool.self, forKey: .rejectIncomingDuringAudioRecovery) ?? false
         }
     }
 
@@ -1221,6 +1230,7 @@ enum SettingsStore {
 
     /// Довести прерванный сброс: копия и основной файл уходят вместе с признаком.
     private static func finishInterruptedReset() {
+        // не переводится: диагностическая заметка для архива поддержки
         guard FileManager.default.fileExists(atPath: resetMarkerURL.path) else { return }
         try? FileManager.default.removeItem(at: backupURL)
         try? FileManager.default.removeItem(at: fileURL)
@@ -1230,6 +1240,7 @@ enum SettingsStore {
 
     /// Вернуть привязку из копии; негодный основной файл остаётся рядом для разбора.
     private static func restore(reason: String, broken: Data?) -> AppSettings? {
+        // не переводится: диагностическая заметка для архива поддержки
         guard let (data, settings) = recoverableBackup() else { return nil }
         if let broken { preserveUnreadable(broken) }
         try? data.write(to: fileURL, options: .atomic)
@@ -1244,6 +1255,7 @@ enum SettingsStore {
 
     /// Файлы профиля как есть — для архива поддержки.
     static func filesStatus() -> String {
+        // не переводится: диагностическая сводка файлов настроек для архива поддержки
         let formatter = ISO8601DateFormatter()
         func line(_ url: URL) -> String {
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
@@ -1284,6 +1296,7 @@ enum SettingsStore {
     }
 
     static func load() -> AppSettings {
+        // не переводится: диагностические причины восстановления настроек для журнала
         loadNote = nil
         finishInterruptedReset()
         let data: Data

@@ -39,10 +39,16 @@ extension AppModel {
             // уводило её в оффлайн, хотя в Spark место уже не закреплено.
             if config.revision == settings.panel.appliedConfigRevision, settings.panel.mode == .managed {
                 let lock = lockedWorkFormat(of: config)
+                var changed = false
                 if lock != settings.panel.lockedWorkFormat {
                     noteWorkFormatLock(lock)
-                    persistSettings()
+                    changed = true
                 }
+                if config.sleepPolicy != settings.panel.sleepPolicy {
+                    settings.panel.sleepPolicy = config.sleepPolicy
+                    changed = true
+                }
+                if changed { persistSettings() }
                 return .unchanged
             }
             noteStaleConfig(config.revision)
@@ -90,11 +96,13 @@ extension AppModel {
             settings.panel.presetID = config.presetID
             settings.panel.appliedRevision = 0
             append(level: .info, message: "Spark сменил предустановку машины: «\(was)» → «\(config.presetName)»")
+            // не переводится: запись журнала машины для Spark
             ClientEventLog.shared.record(.config, .info, "Сменена предустановка: «\(was)» → «\(config.presetName)»")
         }
         if !config.presetName.isEmpty { settings.panel.presetName = config.presetName }
         settings.panel.mode = .managed
         settings.panel.appliedConfigRevision = config.revision
+        settings.panel.sleepPolicy = config.sleepPolicy
         noteWorkFormatLock(lockedWorkFormat(of: config))
         applyPanelPassword(config.adminPassword)
         persistSettings()
@@ -103,6 +111,7 @@ extension AppModel {
                message: "настройки из Spark применены: номер \(config.number), ревизия \(config.revision)")
         let numberNow = settings.profiles.active.account.username
         if numberBefore != numberNow, !numberBefore.isEmpty {
+            // не переводится: запись журнала машины для Spark
             ClientEventLog.shared.record(.config, .info, "Сменён номер: \(numberBefore) → \(numberNow)")
         }
         if accountChanged, numberBefore != numberNow, !numberBefore.isEmpty {
@@ -196,6 +205,7 @@ extension AppModel {
     /// Запоминает закрепление формата и пишет в журнал, только если оно
     /// сменилось: конфигурация приезжает на любую правку места.
     private func noteWorkFormatLock(_ format: String) {
+        // не переводится: записи журнала приложения и Spark
         guard settings.panel.lockedWorkFormat != format else { return }
         settings.panel.lockedWorkFormat = format
         if format.isEmpty {
@@ -278,6 +288,7 @@ extension AppModel {
         reportedStaleConfigRevision = revision
         append(level: .warning,
                message: "конфигурация из Spark отклонена: ревизия \(revision) меньше применённой \(applied)")
+        // не переводится: запись журнала машины для Spark
         ClientEventLog.shared.record(.config, .warning,
             "Конфигурация отклонена: ревизия \(revision) меньше применённой \(applied). "
             + "Новые настройки из Spark не применятся, пока ревизия не станет больше \(applied)")

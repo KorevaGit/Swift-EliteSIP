@@ -17,4 +17,7 @@ func routingRules() throws {
     var expired = policy.rules[0]
     expired.expiresAt = "2020-01-01T10:00:00.001Z"
     #expect(!expired.matches("3433568983"))
+    #expect(policy.filterAction(for: "74991234567", preset: "office") == "reject")
+    #expect(policy.filterAction(for: "74991234567", preset: "remote") == nil)
+    #expect(policy.filterAction(for: "89061993910", preset: "office") == "skip")
 }

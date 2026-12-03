@@ -41,6 +41,8 @@ public struct MachineConfig: Sendable, Equatable, Codable {
     /// `number`/`sipPassword`. Несколько бывает только у ручного профиля в
     /// Spark; на машине каждый номер становится своим профилем.
     public var autoTransfer: RoutingPolicy?
+    /// Политика запрета автоматического сна, присланная из Spark.
+    public var sleepPolicy: SleepPolicy?
     public var lines: [Line]
 
     /// Номер сотрудника. `id` держится, пока номер живёт в Spark: по нему
@@ -68,7 +70,8 @@ public struct MachineConfig: Sendable, Equatable, Codable {
 
     public init(installationID: String, revision: Int, issuedAt: Date, employee: String, number: String,
                 sipPassword: String, workFormat: String, workFormatLocked: Bool = false,
-                presetID: String, presetName: String, adminPassword: String, lines: [Line] = []) {
+                presetID: String, presetName: String, adminPassword: String,
+                sleepPolicy: SleepPolicy? = nil, lines: [Line] = []) {
         self.installationID = installationID
         self.revision = revision
         self.issuedAt = issuedAt
@@ -80,6 +83,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
         self.presetID = presetID
         self.presetName = presetName
         self.adminPassword = adminPassword
+        self.sleepPolicy = sleepPolicy
         self.lines = lines
     }
 
@@ -99,6 +103,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
         presetName = try c.decode(String.self, forKey: .presetName)
         adminPassword = try c.decode(String.self, forKey: .adminPassword)
         autoTransfer = try c.decodeIfPresent(RoutingPolicy.self, forKey: .autoTransfer)
+        sleepPolicy = (try? c.decodeIfPresent(SleepPolicy.self, forKey: .sleepPolicy)).flatMap { $0 }
         lines = try c.decodeIfPresent([Line].self, forKey: .lines) ?? []
     }
 
@@ -138,7 +143,32 @@ public struct MachineConfig: Sendable, Equatable, Codable {
             var preset_name: String
             var admin_password: String
             var auto_transfer: RoutingPolicy?
+            var sleep_policy: WireSleepPolicy?
             var lines: [WireLine]?
+        }
+        struct WireSleepPolicy: Decodable {
+            var mode: String?
+            var start: String?
+            var end: String?
+
+            init(from decoder: Decoder) throws {
+                guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+                mode = (try? c.decodeIfPresent(String.self, forKey: .mode)).flatMap { $0 }
+                start = (try? c.decodeIfPresent(String.self, forKey: .start)).flatMap { $0 }
+                end = (try? c.decodeIfPresent(String.self, forKey: .end)).flatMap { $0 }
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case mode, start, end
+            }
+
+            func toPolicy() -> SleepPolicy? {
+                guard let mode else { return nil }
+                if let start, SleepPolicy.parseMinutes(start) == nil { return nil }
+                if let end, SleepPolicy.parseMinutes(end) == nil { return nil }
+                let policy = SleepPolicy(mode: mode, start: start, end: end)
+                return policy.isValid ? policy : nil
+            }
         }
         struct WireLine: Decodable {
             var id: String
@@ -166,6 +196,7 @@ public struct MachineConfig: Sendable, Equatable, Codable {
             }
         )
         config.autoTransfer = wire.auto_transfer
+        config.sleepPolicy = wire.sleep_policy?.toPolicy()
         return config
     }
 }

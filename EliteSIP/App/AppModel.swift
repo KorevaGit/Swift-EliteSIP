@@ -37,12 +37,17 @@ final class AppModel: ObservableObject {
     private func refreshScreening() {
         let filter = settings.callFilter
         let own = settings.account.username
-        let enabled = filter.active(for: settings.panel.presetID)
+        let preset = settings.panel.presetID
         screening.withLock { handler in
             handler = { number, name, distribution in
-                guard enabled, case .caller = IncomingCallSubject(callerNumber: number, callerName: name, requestsAutoAnswer: distribution, ownNumber: own),
-                      let rule = filter.rules.first(where: { $0.matches(number) }) else { return nil }
-                switch rule.action?.lowercased() {
+                let subject = IncomingCallSubject(
+                    callerNumber: number,
+                    callerName: name,
+                    requestsAutoAnswer: distribution,
+                    ownNumber: own
+                )
+                guard subject.canFilter(requestsAutoAnswer: distribution) else { return nil }
+                switch filter.filterAction(for: number, preset: preset) {
                 case "reject": return 486
                 case "skip": return 480
                 default: return nil
@@ -145,11 +150,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var panelNotice: String?
     private var panelNoticeTask: Task<Void, Never>?
 
-    func showPanelNotice(_ text: String) {
+    func showPanelNotice(_ text: String, durationSeconds: TimeInterval = 60) {
         panelNotice = text
         panelNoticeTask?.cancel()
+        let nanos = UInt64(max(1, durationSeconds) * 1_000_000_000)
         panelNoticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
             guard !Task.isCancelled else { return }
             self?.panelNotice = nil
         }
@@ -264,7 +270,7 @@ final class AppModel: ObservableObject {
 
     /// Общий аудиотракт. Заводится при первом звонке или первой самопроверке —
     /// см. `voiceBus()`.
-    private var sharedVoiceBus: VoiceAudioBus?
+    var sharedVoiceBus: VoiceAudioBus?
 
     @Published private(set) var registration: SIPRegistrationState = .idle {
         didSet { noteRegistrationChanged() }
@@ -893,7 +899,11 @@ final class AppModel: ObservableObject {
 
         case let .screened(callID, number, name, status):
             beginHistory(lineID: callID, direction: .incoming, number: number, displayName: name)
-            finishHistory(lineID: callID, reason: "Спам (\(status))", outcome: .filtered)
+            let reason = String(
+                format: NSLocalizedString("Спам (%d)", comment: "причина отклонённого фильтром звонка в истории"),
+                status
+            )
+            finishHistory(lineID: callID, reason: reason, outcome: .filtered)
 
         case .incomingCall(let call):
             if lines.isEmpty {
@@ -1050,6 +1060,17 @@ final class AppModel: ObservableObject {
     /// запуск по чужому или уже завершённому звонку звук не забирает.
     private var mediaStartTasks: [String: Task<Void, Never>] = [:]
 
+    /// Задачи восстановления звука по линиям (живут в `AppModel+AudioRecovery.swift`).
+    var audioRecoveryTasks: [String: Task<Void, Never>] = [:]
+    /// Дедлайны 12-секундного окна ответа SIP 486 во время восстановления звука (uptime ns).
+    var audioRecoveryDeadlines: [String: UInt64] = [:]
+    /// Остаток окна SIP 486, если линия завершилась при ещё зависшем открытии устройства.
+    var hungAudioRoutingDeadline: UInt64?
+    /// Задачи снятия краткой подписи «Готово. Звук восстановлен».
+    var audioRecoveryDoneTasks: [String: Task<Void, Never>] = [:]
+    /// Ожидающие уведомления об изменении каталога CoreAudio (для возврата с запасного звука).
+    var audioCatalogWaiters: [UUID: (continuation: CheckedContinuation<Void, Never>, timeout: Task<Void, Never>)] = [:]
+
     /// Звук активной линии ещё открывается.
     var isActiveMediaStarting: Bool { activeLine?.isMediaStarting ?? false }
 
@@ -1062,7 +1083,7 @@ final class AppModel: ObservableObject {
         lines.firstIndex { $0.id == lineID }
     }
 
-    private func line(_ lineID: String) -> CallLine? {
+    func line(_ lineID: String) -> CallLine? {
         index(of: lineID).map { lines[$0] }
     }
 
@@ -1072,7 +1093,7 @@ final class AppModel: ObservableObject {
     /// состояния до и после. Тот же приём, что у маскирования секретов в
     /// журнале: пока путь один, забыть отметить событие можно только вместе с
     /// самим событием.
-    private func mutate(_ lineID: String, _ body: (inout CallLine) -> Void) {
+    func mutate(_ lineID: String, _ body: (inout CallLine) -> Void) {
         guard let index = index(of: lineID) else { return }
         let before = lines[index]
         body(&lines[index])
@@ -1114,7 +1135,7 @@ final class AppModel: ObservableObject {
     /// `echo` нужен консультационному переводу: REFER уходит по исходной линии,
     /// а оператор в этот момент слушает консультационную, и без него нажатие
     /// «Соединить» не отвечает ничем.
-    private func setStatus(_ text: String, on lineID: String, echo: Bool = false) {
+    func setStatus(_ text: String, on lineID: String, echo: Bool = false) {
         mutate(lineID) { $0.status = text }
         if echo || lineID == activeLineID { callStatus = text }
     }
@@ -1561,11 +1582,14 @@ final class AppModel: ObservableObject {
                 suppressesBackgroundVoices: settings.audio.backgroundVoiceSuppression,
                 levelsReceive: settings.audio.receiveLeveling
             )
-            append(
-                level: .info,
-                message: "звук: голоса вокруг \(settings.audio.backgroundVoiceSuppression ? "приглушаются" : "не приглушаются")"
-                    + (settings.audio.receiveLeveling ? ", громкость собеседника выравнивается" : "")
-            )
+            // не переводится: строка журнала
+            do {
+                append(
+                    level: .info,
+                    message: "звук: голоса вокруг \(settings.audio.backgroundVoiceSuppression ? "приглушаются" : "не приглушаются")"
+                        + (settings.audio.receiveLeveling ? ", громкость собеседника выравнивается" : "")
+                )
+            }
         } catch {
             reportMediaFailure(error, on: lineID, early: early)
             return
@@ -1637,12 +1661,20 @@ final class AppModel: ObservableObject {
 
         mediaStartTasks[lineID] = Task { [weak self] in
             do {
-                try await session.startAudioWithoutBlocking()
+                // Порт принадлежит вызову целиком (включая 183 -> 200 OK), поэтому
+                // при сбое открытия карты транспорт и резервация остаются живыми.
+                try await session.startAudioWithoutBlocking(keepTransportOnFailure: true)
                 self?.mediaAudioStarted(session, on: lineID, early: early)
             } catch {
                 guard let self, self.line(lineID)?.media === session else { return }
-                self.mutate(lineID) { $0.media = nil; $0.isMediaStarting = false }
-                self.reportMediaFailure(error, on: lineID, early: early)
+                self.mediaStartTasks.removeValue(forKey: lineID)
+                let stillBeforeAnswer = self.line(lineID)?.phase != .active
+                self.mutate(lineID) { $0.isMediaStarting = false }
+                if stillBeforeAnswer {
+                    self.reportMediaFailure(error, on: lineID, early: true)
+                } else {
+                    self.beginAudioRecovery(on: lineID, session: session, reason: self.describe(error))
+                }
             }
         }
     }
@@ -1683,12 +1715,17 @@ final class AppModel: ObservableObject {
         Task { await hangUp(lineID: lineID) }
     }
 
-    /// Ответ пришёл на линию, где уже звучит раннее медиа.
+    /// Ответ пришёл на линию, где уже открыта сессия раннего медиа.
     private func promoteEarlyMedia(on lineID: String) {
         mutate(lineID) { $0.phase = .active }
         applyAudioState(on: lineID)
         refreshRingback()
         setStatus(NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
+        if let line = line(lineID), let media = line.media,
+           !line.isMediaStarting, !media.isAudioActive {
+            // не переводится: диагностическая причина для журнала Spark
+            beginAudioRecovery(on: lineID, session: media, reason: "звуковая карта не открылась на раннем медиа")
+        }
     }
 
     /// Локальный гудок: активная линия звонит, а станция своих гудков не дала.
@@ -1698,7 +1735,8 @@ final class AppModel: ObservableObject {
     /// слышал тишину и не понимал, идёт ли вызов. Когда станция отдаёт гудки
     /// сама (раннее медиа в 183), играют её гудки, а свой молчит.
     private func refreshRingback() {
-        if let line = activeLine, line.phase == .ringing, line.media == nil {
+        if let line = activeLine, line.phase == .ringing,
+           line.media == nil || (!line.isMediaStarting && line.media?.isAudioActive != true) {
             callSounds.startRingback(outputDeviceUID: settings.audio.outputDeviceUID)
         } else {
             callSounds.stopRingback()
@@ -1959,12 +1997,13 @@ final class AppModel: ObservableObject {
     /// со сменой направления в SDP. Отказ на него разговор не рвёт (RFC 3261
     /// §14.1), поэтому неудача здесь означает «удержание не сработало», а не
     /// «звонок потерян», и обрабатывается соответственно.
-    func setHold(_ hold: Bool, on lineID: String) async {
-        guard let agent, let line = line(lineID), line.phase == .active, !line.isRenegotiating else { return }
-        guard line.isOnHold != hold else { return }
+    @discardableResult
+    func setHold(_ hold: Bool, on lineID: String) async -> Bool {
+        guard let agent, let line = line(lineID), line.phase == .active, !line.isRenegotiating else { return false }
+        guard line.isOnHold != hold else { return true }
         guard let media = line.media, let local = line.localDescription else {
             append(level: .error, message: "нет своего описания медиа — удержание собрать не из чего")
-            return
+            return false
         }
 
         mutate(lineID) { $0.isRenegotiating = true }
@@ -1996,12 +2035,14 @@ final class AppModel: ObservableObject {
             applyAudioState(on: lineID)
             setStatus(hold ? NSLocalizedString("На удержании", comment: "состояние линии") : NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
             append(level: .info, message: hold ? "разговор на удержании" : "возврат с удержания")
+            return true
         } catch {
             // Разговор продолжается на прежних параметрах — и это надо сказать
             // вслух, иначе оператор решит, что собеседник его не слышит.
             append(level: .error, message: "удержание не удалось: \(describe(error))")
             applyAudioState(on: lineID)
             setStatus(line.isOnHold ? NSLocalizedString("На удержании", comment: "состояние линии") : NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
+            return false
         }
     }
 
@@ -2054,11 +2095,11 @@ final class AppModel: ObservableObject {
             do {
                 try media.resumeAudio()
             } catch {
-                // Сигнализация при этом цела: разговор идёт, а звука нет. Молчать
-                // об этом нельзя — оператор будет говорить в пустоту и решит,
-                // что собеседник его игнорирует.
-                append(level: .error, message: "звук не вернулся на линию: \(describe(error))")
-                setStatus(NSLocalizedString("Звук не вернулся", comment: "состояние линии"), on: activeLineID)
+                // Сигнализация при этом цела: разговор идёт, а звука нет. Вместо
+                // тишины запускаем восстановление тракта с переходом на запасной звук.
+                let reason = describe(error)
+                append(level: .error, message: "звук не вернулся на линию: \(reason)")
+                beginAudioRecovery(on: activeLineID, session: media, reason: reason)
             }
         }
         for line in lines { applyAudioState(on: line.id) }
@@ -2070,7 +2111,7 @@ final class AppModel: ObservableObject {
     /// серверное удержание и кнопка микрофона. Раскладывать это по месту каждый
     /// раз — верный способ получить разговор, в котором микрофон остался
     /// выключенным после возврата.
-    private func applyAudioState(on lineID: String) {
+    func applyAudioState(on lineID: String) {
         guard let line = line(lineID), let media = line.media else { return }
         let isBackground = line.id != activeLineID
         // Раннее медиа: собеседник ещё не ответил, и слышать оператора ему
@@ -2314,7 +2355,7 @@ final class AppModel: ObservableObject {
         settings.dtmf.macros.filter(\.isUsable)
     }
 
-    private func describe(_ error: Error) -> String {
+    func describe(_ error: Error) -> String {
         switch error {
         case let error as SIPRenegotiationError: error.description
         case let error as SDPNegotiationError: error.description
@@ -2335,7 +2376,7 @@ final class AppModel: ObservableObject {
     /// пустоту, а звук остаётся захваченным.
     func voiceBus() throws -> VoiceAudioBus {
         if let sharedVoiceBus { return sharedVoiceBus }
-        let bus = try VoiceAudioBus()
+        let bus = try VoiceAudioBus(startDeadline: VoiceAudioBus.callStartDeadline)
         sharedVoiceBus = bus
         return bus
     }
@@ -2404,6 +2445,7 @@ final class AppModel: ObservableObject {
     ) {
         callTasks.removeValue(forKey: lineID)?.cancel()
         mediaStartTasks.removeValue(forKey: lineID)?.cancel()
+        cancelAudioRecovery(on: lineID)
         // Отбой — сигналом в тракте самой линии, пока он жив: после остановки
         // его съедает переключение гарнитуры. Только для последней линии, как
         // и ниже: при двух линиях оператор остаётся в разговоре.
@@ -2511,6 +2553,7 @@ final class AppModel: ObservableObject {
         callTasks.removeAll()
         mediaStartTasks.values.forEach { $0.cancel() }
         mediaStartTasks.removeAll()
+        cancelAllAudioRecoveries()
         let ended = lines
         lines.removeAll()
         activeLineID = nil
@@ -2590,6 +2633,13 @@ final class AppModel: ObservableObject {
     }
 
     private func handle(incoming call: SIPIncomingCall) {
+        if shouldRejectIncomingForAudioRecovery() {
+            append(level: .warning, message: "входящий \(call.displayNumber): 486, пока восстанавливается звук")
+            showPanelNotice(Self.audioRecoveryReroutingStatus, durationSeconds: 6)
+            Task { [weak self] in await self?.agent?.rejectIncomingCall(callID: call.callID, status: 486) }
+            return
+        }
+
         // Занятому оператору агент отвечает 486 ещё до события: раздача лидов
         // должна отдать вызов следующему агенту. Проверка здесь — на случай
         // рассогласования, а не на нормальный ход. Отказ обязателен: без него
@@ -2658,10 +2708,12 @@ final class AppModel: ObservableObject {
             }
         }
 
+        let subject = incomingSubject(for: call)
+
         // Автоподъём: без звонка и без окна, сразу ответ. При разговоре сюда
         // не доходит вовсе — занятому агент отвечает 486, см. guard выше.
         let direct: Bool
-        if case .caller = incomingSubject(for: call) { direct = true } else { direct = false }
+        if case .caller = subject { direct = true } else { direct = false }
         let transfer = direct ? settings.autoTransfer.transferTarget(for: call.callerNumber) : nil
         if let transfer { pendingAutoTransfer = (call.callID, transfer) }
         if transfer != nil || settings.autoAnswer.answers(call, numbers: settings.autoAnswerNumbers) {
@@ -2676,15 +2728,18 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let silent = direct && settings.callFilter.active(for: settings.panel.presetID)
-            && settings.callFilter.rules.first(where: { $0.matches(call.callerNumber) })?.action?.lowercased() == "silent"
-        if !silent {
+        // Подпись внешнего вызова влияет на карточку, но фильтр не отключает.
+        let silent = subject.canFilter(requestsAutoAnswer: call.requestsAutoAnswer)
+            && settings.callFilter.filterAction(for: call.callerNumber, preset: settings.panel.presetID) == "silent"
+        if silent {
+            append(level: .info, message: "входящий от \(call.callerNumber): фильтр — без звука")
+        } else {
             ringtone.start(settings: settings.ringtone, outputDeviceUID: settings.audio.outputDeviceUID)
         }
 
         incomingCallPanel.show(
             callID: call.callID,
-            subject: incomingSubject(for: call),
+            subject: subject,
             policy: settings.incomingCall,
             log: { [weak self] message in self?.append(level: .debug, message: message) },
             onAnswer: { [weak self] in
@@ -2877,7 +2932,7 @@ final class AppModel: ObservableObject {
     /// Опрос, а не поток событий: индикатор рисуется двадцать раз в секунду, а
     /// кадры приходят пятьдесят, и гнать через главный поток вдвое больше
     /// обновлений, чем видно глазу, незачем.
-    private func startLevelPolling() {
+    func startLevelPolling() {
         levelTask?.cancel()
         streamWatch = InboundStreamWatch()
         lastStreamState = .flowing
@@ -3000,11 +3055,27 @@ final class AppModel: ObservableObject {
             mutate(lineID) { $0.isMicrophoneMissing = true }
             setStatus(Self.microphoneMissingStatus, on: lineID)
 
+        case .inputStalled(let deviceName):
+            // не переводится: записи журнала приложения и Spark
+            do {
+                let display = deviceName.isEmpty ? "микрофон" : deviceName
+                append(level: .warning, message: "звук: захват завис («\(display)»)")
+                recordAudioRepair(stage: "захват", result: "нет кадров", device: display)
+                recordHeadsetFailure("микрофон не отдаёт кадры: «\(display)»")
+            }
+            setStatus(Self.microphoneStalledStatus, on: lineID)
+
         case .microphoneRestored:
             append(level: .info, message: "микрофон вернулся")
+            let wasStalled = line(lineID)?.status == Self.microphoneStalledStatus
             mutate(lineID) { $0.isMicrophoneMissing = false }
-            if let line = line(lineID), line.status == Self.microphoneMissingStatus {
+            if let line = line(lineID),
+               line.status == Self.microphoneMissingStatus || line.status == Self.microphoneStalledStatus {
                 setStatus(line.isOnHold ? NSLocalizedString("На удержании", comment: "состояние линии") : NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
+            }
+            if wasStalled {
+                // не переводится: запись журнала Spark
+                do { recordHeadsetBack("микрофон снова отдаёт кадры") }
             }
 
         case .routeChanged(let route):
@@ -3020,7 +3091,8 @@ final class AppModel: ObservableObject {
             // звук…». Снять её обязательно: надпись, которая осталась после
             // того, как всё починилось, врёт ровно так же, как её отсутствие
             // во время поломки.
-            if let line = line(lineID), line.status == Self.audioRecoveringStatus {
+            if let line = line(lineID),
+               line.status == Self.audioRecoveringStatus || line.status == Self.microphoneStalledStatus {
                 setStatus(line.isOnHold ? NSLocalizedString("На удержании", comment: "состояние линии") : NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
             }
 
@@ -3034,12 +3106,16 @@ final class AppModel: ObservableObject {
             setStatus(Self.audioRecoveringStatus, on: lineID)
 
         case .broken(let reason):
-            // Попытки исчерпаны. Звука больше не будет, а молчащий разговор
-            // хуже, чем завершённый: оператор будет говорить в пустоту, а лид —
-            // слушать тишину.
+            // Вместо немедленного отбоя запускаем восстановление тракта (с
+            // опциональным удержанием и переключением на встроенный запасной звук).
             append(level: .error, message: "звук пропал: \(reason)")
-            setStatus(NSLocalizedString("Звук пропал", comment: "состояние линии"), on: lineID)
-            Task { [weak self] in await self?.hangUp(lineID: lineID) }
+            if line(lineID)?.phase != .active {
+                refreshRingback()
+            } else if let session = line(lineID)?.media {
+                beginAudioRecovery(on: lineID, session: session, reason: reason)
+            } else {
+                setStatus(NSLocalizedString("Звук пропал", comment: "состояние линии"), on: lineID)
+            }
         }
     }
 
@@ -3092,6 +3168,7 @@ final class AppModel: ObservableObject {
             defaultInputName: AudioDeviceCatalog.defaultInput?.name,
             defaultOutputName: AudioDeviceCatalog.defaultOutput?.name
         )
+        notifyAudioCatalogChangedForRecovery()
     }
 
     /// Есть ли на чём разговаривать: хотя бы один вход и хотя бы один выход.

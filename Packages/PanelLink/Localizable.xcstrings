@@ -27,6 +27,12 @@
             "state": "translated",
             "value": "Настройки машины не расшифровались — попросите привязать её заново."
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not decrypt the machine settings — ask to pair this Mac again."
+          }
         }
       }
     },
@@ -37,6 +43,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Настройки собраны более новой версией — обновите приложение."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These settings were built for a newer version — update the app."
           }
         }
       }

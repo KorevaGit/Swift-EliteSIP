@@ -4,6 +4,22 @@ import Foundation
 
 // не переводится: арбитраж маршрута — журнал.
 
+/// Минимальный интерфейс движка для шины — позволяет проверять дедлайн,
+/// зависание драйвера и бесшовное переключение маршрута тестами без звуковой карты.
+protocol VoiceAudioEngineDriver: AnyObject, Sendable {
+    var onDiagnostic: (@Sendable (String) -> Void)? { get set }
+    var onEvent: (@Sendable (VoiceAudioEngine.Event) -> Void)? { get set }
+    var onEncodedFrame: (@Sendable (Data) -> Void)? { get set }
+    var onDecodedSamples: (@Sendable ([Int16]) -> Void)? { get set }
+    var onNeedsFrame: (@Sendable () -> VoiceAudioEngine.PlaybackFrame?)? { get set }
+    func reconfigure(to configuration: VoiceAudioEngine.Configuration) throws
+    func start() throws
+    func stop()
+    func restart(reason: String)
+}
+
+extension VoiceAudioEngine: VoiceAudioEngineDriver {}
+
 /// Один аудиотракт на приложение, который берут по очереди.
 ///
 /// **Зачем.** Микрофон, выход и обработка голоса у оператора одни, а разговоров
@@ -12,30 +28,19 @@ import Foundation
 /// держали свои остановленные движки, активная — работающий. Работало, но
 /// стоило падения.
 ///
-/// 6 августа 2026 приложение упало после отбоя: `-[AVAudioEngine dealloc]`
-/// разбирал узел ввода-вывода ровно тогда, когда приватная очередь
-/// `AVAudioIOUnit` выполняла отложенный блок слушателя свойств этого узла.
-/// Уведомления ставит наша же остановка — выключение обработки голоса. Пока
-/// движок создавался и уничтожался на каждый звонок, разбор приходился ровно на
-/// виток отбоя, а дождаться очереди AVFAudio нечем: она приватная.
-///
-/// Шина разводит эти два момента во времени. Разговор идёт на движке, который
-/// живёт дольше звонка, — в отбое не разбирается ничего. А освобождение,
-/// которое всё-таки нужно (см. `scheduleRetirement`: **только** оно возвращает
-/// AirPods из режима связи), происходит через секунду после того, как тракт
-/// освободили, на своей очереди и только если его никто не забрал обратно.
-/// Штатному образу жизни `AVAudioEngine` это не противоречит: «stopping the
-/// engine releases the resources allocated by prepare» (`AVAudioEngine.h`), и
-/// между звонками движок именно остановлен, а не выброшен.
-///
-/// **Почему отдельный тип, а не поле в `MediaSession`.** Владение — это
-/// решение, а не действие, и его надо проверять тестом. Ошибка, ради которой
-/// он написан, выглядит так: снятая линия останавливает тракт, который секунду
-/// назад забрала другая, живая. С объектом-на-звонок такое было невозможно по
-/// построению, с общим движком это первая же ошибка, которую сделает любой
-/// новый путь — отложенный `deinit`, запоздавший обработчик, повторный отбой.
-/// Поэтому остановка требует предъявить тот же ключ, с которым тракт брали.
+/// Шина разводит отбой и освобождение движка во времени, а также ограничивает
+/// время открытия устройства дедлайном: зависший драйвер CoreAudio остаётся на
+/// своём фоновом потоке, а шина сразу освобождается для запасного маршрута.
 public final class VoiceAudioBus: @unchecked Sendable {
+
+    /// Отсрочка освобождения движка после отбоя.
+    public static let defaultRetirementDelay: TimeInterval = 1
+
+    /// Сколько ждать подъёма тракта по умолчанию, прежде чем признать устройство зависшим.
+    public static let defaultStartDeadline: TimeInterval = 3
+
+    /// Дедлайн открытия тракта в звонке (достаточно для переключения Bluetooth HFP).
+    public static let callStartDeadline: TimeInterval = 7
 
     /// Ключ владельца. Ссылочная тождественность, а не имя: линии приходят и
     /// уходят, а совпадение по Call-ID означало бы, что новая сессия той же
@@ -53,18 +58,35 @@ public final class VoiceAudioBus: @unchecked Sendable {
         public init() {}
     }
 
-    /// Текущий движок. Заменяется на свежий, когда тракт освобождают, — см.
-    /// `scheduleRetirement`. Под замком, потому что читают его и владелец, и
-    /// очередь замены.
-    private let current: UnfairLock<VoiceAudioEngine>
+    private struct DevicePair: Equatable {
+        var input: String?
+        var output: String?
+    }
+
+    private struct HungState {
+        var devices: [DevicePair] = []
+    }
+
+    private struct StartOutcome {
+        var result: Result<Void, Error>?
+        var timedOut = false
+    }
+
+    /// Текущий движок. Заменяется на свежий при освобождении тракта или при
+    /// зависании открытия устройства.
+    private let current: UnfairLock<any VoiceAudioEngineDriver>
+    private let factory: @Sendable (VoiceAudioEngine.Configuration) throws -> any VoiceAudioEngineDriver
+    private let startDeadline: TimeInterval
+    private let retirementDelay: TimeInterval
 
     /// Очередь смены владельца. Последовательная: захват и отпускание не должны
-    /// наложиться, а захват — это остановка, перенастройка и запуск подряд, до
-    /// восьми десятых секунды на открытии устройства. Держать это время
-    /// `os_unfair_lock` нельзя, поэтому ключ живёт под своим замком, а порядок
-    /// операций обеспечивает очередь.
+    /// наложиться, а зависшее открытие отпускает очередь по дедлайну.
     private let gate = DispatchQueue(label: "com.elite.EliteSIP.audio-bus")
     private let ownership = UnfairLock(initialState: AudioOwnership())
+    private let hungState = UnfairLock(initialState: HungState())
+
+    /// Идентификатор брошенного движка, если свежий сразу не собрался. Только на `gate`.
+    private var unreplacedAbandonedID: ObjectIdentifier?
 
     /// Отложенная замена движка. Трогается только на `gate`.
     private var retirement: DispatchWorkItem?
@@ -72,12 +94,36 @@ public final class VoiceAudioBus: @unchecked Sendable {
     /// ним же решается, надо ли вообще его менять. Только на `gate`.
     private var lastConfiguration: VoiceAudioEngine.Configuration?
 
-    public init(engine: VoiceAudioEngine) {
-        current = UnfairLock(initialState: engine)
+    public init(
+        engine: VoiceAudioEngine,
+        startDeadline: TimeInterval = VoiceAudioBus.defaultStartDeadline
+    ) {
+        self.current = UnfairLock(initialState: engine)
+        self.factory = { try VoiceAudioEngine(configuration: $0) }
+        self.startDeadline = max(0.05, startDeadline)
+        self.retirementDelay = Self.defaultRetirementDelay
     }
 
-    public convenience init(configuration: VoiceAudioEngine.Configuration = .init()) throws {
-        self.init(engine: try VoiceAudioEngine(configuration: configuration))
+    public convenience init(
+        configuration: VoiceAudioEngine.Configuration = .init(),
+        startDeadline: TimeInterval = VoiceAudioBus.defaultStartDeadline
+    ) throws {
+        self.init(
+            engine: try VoiceAudioEngine(configuration: configuration),
+            startDeadline: startDeadline
+        )
+    }
+
+    init(
+        driver: any VoiceAudioEngineDriver,
+        factory: @escaping @Sendable (VoiceAudioEngine.Configuration) throws -> any VoiceAudioEngineDriver,
+        startDeadline: TimeInterval = VoiceAudioBus.defaultStartDeadline,
+        retirementDelay: TimeInterval = VoiceAudioBus.defaultRetirementDelay
+    ) {
+        self.current = UnfairLock(initialState: driver)
+        self.factory = factory
+        self.startDeadline = max(0.01, startDeadline)
+        self.retirementDelay = retirementDelay
     }
 
     /// Кто держит тракт сейчас. Нужен фоновым линиям: у них своего движка
@@ -88,13 +134,21 @@ public final class VoiceAudioBus: @unchecked Sendable {
 
     public var isBusy: Bool { ownership.withLock { $0.isBusy } }
 
+    /// Есть ли зависшее открытие устройства, ещё не вернувшееся из системы.
+    public var isDeviceHung: Bool { hungState.withLock { !$0.devices.isEmpty } }
+
+    /// Зависло ли открытие именно этой пары устройств.
+    public func isDeviceHung(inputUID: String?, outputUID: String?) -> Bool {
+        let pair = DevicePair(input: inputUID, output: outputUID)
+        return hungState.withLock { $0.devices.contains(pair) }
+    }
+
     /// Забирает тракт себе и запускает его.
     ///
-    /// Прежний владелец отпускается здесь же и до запуска, а не оставляется на
-    /// совесть вызывающего. Порядок обязателен и стоил отдельного разбора в
-    /// `docs/lines.md`: два запущенных `VoiceProcessingIO` на одном устройстве
-    /// делят его между собой, а Bluetooth-гарнитуру держат в режиме связи всё
-    /// время, пока жив хоть один.
+    /// Прежний владелец отпускается здесь же и до запуска. Если открытие
+    /// устройства не укладывается в `startDeadline`, зависший движок уходит на
+    /// фоновое завершение, а шина заменяет его свежим — чтобы сразу можно было
+    /// переключиться на запасное устройство.
     public func claim(
         _ token: Token,
         configuration: VoiceAudioEngine.Configuration,
@@ -107,7 +161,20 @@ public final class VoiceAudioBus: @unchecked Sendable {
             retirement = nil
             lastConfiguration = configuration
 
-            let engine = current.withLock { $0 }
+            // Другие устройства (например, встроенный запасной звук) разрешаем,
+            // пока зависшая гарнитура ещё не вернулась из CoreAudio.
+            if isDeviceHung(inputUID: configuration.inputDeviceUID, outputUID: configuration.outputDeviceUID) {
+                throw VoiceAudioEngine.AudioError.deviceHung
+            }
+
+            var engine = current.withLock { $0 }
+            if unreplacedAbandonedID == ObjectIdentifier(engine) {
+                let fresh = try factory(configuration)
+                current.withLock { $0 = fresh }
+                unreplacedAbandonedID = nil
+                engine = fresh
+            }
+
             engine.stop()
             ownership.withLock { $0 = AudioOwnership() }
 
@@ -115,7 +182,7 @@ public final class VoiceAudioBus: @unchecked Sendable {
             apply(handlers, to: engine)
 
             do {
-                try engine.start()
+                try startWithDeadline(engine, configuration: configuration, replacesCurrentOnTimeout: true)
             } catch {
                 // Тракт не поднялся — владельцем никто не становится, иначе
                 // линия считала бы своим звук, которого нет, и не отдала бы его
@@ -124,6 +191,51 @@ public final class VoiceAudioBus: @unchecked Sendable {
                 throw error
             }
             ownership.withLock { _ = $0.take(token) }
+        }
+    }
+
+    /// Пробует открыть новый маршрут до отключения текущего рабочего тракта.
+    ///
+    /// Нужен для бесшовного возврата с запасного звука на гарнитуру: если
+    /// гарнитура откажет или зависнет на открытии, запасной звук продолжает
+    /// вести разговор без паузы.
+    public func trySwitchRoute(
+        _ token: Token,
+        configuration: VoiceAudioEngine.Configuration,
+        handlers: Handlers
+    ) throws -> Bool {
+        try gate.sync {
+            guard isOwner(token), !isDeviceHung else { return false }
+
+            let candidate = try factory(configuration)
+            apply(Handlers(), to: candidate)
+            do {
+                try startWithDeadline(candidate, configuration: configuration, replacesCurrentOnTimeout: false)
+            } catch {
+                if case VoiceAudioEngine.AudioError.startTimedOut = error {
+                    // Зависший кандидат сам остановится, когда вернётся из драйвера.
+                } else {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        candidate.stop()
+                        withExtendedLifetime(candidate) {}
+                    }
+                }
+                throw error
+            }
+
+            let previous = current.withLock { engine -> any VoiceAudioEngineDriver in
+                let previous = engine
+                engine = candidate
+                return previous
+            }
+            apply(Handlers(), to: previous)
+            lastConfiguration = configuration
+            apply(handlers, to: candidate)
+            DispatchQueue.global(qos: .userInitiated).async {
+                previous.stop()
+                withExtendedLifetime(previous) {}
+            }
+            return true
         }
     }
 
@@ -143,6 +255,93 @@ public final class VoiceAudioBus: @unchecked Sendable {
             scheduleRetirement()
             return true
         }
+    }
+
+    // MARK: - Запуск с дедлайном
+
+    private func startWithDeadline(
+        _ engine: any VoiceAudioEngineDriver,
+        configuration: VoiceAudioEngine.Configuration,
+        replacesCurrentOnTimeout: Bool
+    ) throws {
+        let outcomeLock = UnfairLock(initialState: StartOutcome())
+        let finished = DispatchSemaphore(value: 0)
+        let hungState = self.hungState
+        let pair = DevicePair(
+            input: configuration.inputDeviceUID,
+            output: configuration.outputDeviceUID
+        )
+
+        let thread = Thread {
+            let result: Result<Void, Error>
+            do {
+                try engine.start()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+
+            let wasTimedOut = outcomeLock.withLock { state -> Bool in
+                state.result = result
+                return state.timedOut
+            }
+            finished.signal()
+
+            if wasTimedOut {
+                engine.onDiagnostic = nil
+                engine.onEvent = nil
+                engine.onEncodedFrame = nil
+                engine.onDecodedSamples = nil
+                engine.onNeedsFrame = nil
+                engine.stop()
+                hungState.withLock { state in
+                    if let index = state.devices.firstIndex(of: pair) {
+                        state.devices.remove(at: index)
+                    }
+                }
+                withExtendedLifetime(engine) {}
+            }
+        }
+        thread.name = "com.elite.EliteSIP.audio-start"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+
+        _ = finished.wait(timeout: .now() + startDeadline)
+
+        let resolved: Result<Void, Error>? = outcomeLock.withLock { state in
+            if let result = state.result {
+                return result
+            }
+            state.timedOut = true
+            // Регистрируем зависание до выхода из outcomeLock: фоновый поток
+            // сможет снять запись только после того, как прочитает timedOut == true.
+            hungState.withLock { $0.devices.append(pair) }
+            return nil
+        }
+
+        if let resolved {
+            try resolved.get()
+            return
+        }
+
+        apply(Handlers(), to: engine)
+
+        if replacesCurrentOnTimeout {
+            if let fresh = try? factory(configuration) {
+                current.withLock { currentEngine in
+                    if ObjectIdentifier(currentEngine) == ObjectIdentifier(engine) {
+                        currentEngine = fresh
+                    }
+                }
+                unreplacedAbandonedID = nil
+            } else {
+                unreplacedAbandonedID = ObjectIdentifier(engine)
+            }
+        }
+
+        throw VoiceAudioEngine.AudioError.startTimedOut(
+            seconds: max(1, Int(startDeadline.rounded()))
+        )
     }
 
     // MARK: - Арбитраж маршрута
@@ -168,27 +367,6 @@ public final class VoiceAudioBus: @unchecked Sendable {
     }
 
     /// Просит систему отдать нам ближайшую беспроводную гарнитуру.
-    ///
-    /// **Зачем.** Это то, чем FaceTime и другие клиенты переключают звук на
-    /// AirPods в начале разговора, а у нас этого не происходило. Само по себе
-    /// открытие устройства гарнитуру не забирает: если AirPods слушают iPhone,
-    /// они останутся у него, а мы возьмём то, что стоит системным по умолчанию.
-    /// `AVAudioRoutingArbiter` — единственный способ вмешаться: он
-    /// договаривается с соседними устройствами Apple и **может сменить
-    /// системное устройство по умолчанию** (`AVAudioRoutingArbiter.h`).
-    ///
-    /// Категория `.playAndRecordVoice` — та, что заголовок называет
-    /// подходящей для VoIP.
-    ///
-    /// Звать надо не один раз за жизнь приложения, а перед каждым запуском
-    /// ввода-вывода: пока мы молчали, гарнитуру мог забрать соседний iPhone.
-    /// Так и написано в заголовке.
-    ///
-    /// Ожидание ограничено секундой. Заявка ходит по воздуху к соседним
-    /// устройствам, и повода верить, что ответ придёт всегда, нет; а разговор
-    /// начать важнее, чем дождаться идеального маршрута. Заголовок это прямо
-    /// разрешает: «I/O will be started upon the app request even if
-    /// beginArbitration fails».
     public func beginArbitration() async -> ArbitrationOutcome {
         guard #available(macOS 11.0, *) else {
             return ArbitrationOutcome(isUnavailable: true)
@@ -221,77 +399,36 @@ public final class VoiceAudioBus: @unchecked Sendable {
     }
 
     /// Сообщает системе, что звук нам больше не нужен.
-    ///
-    /// Без этого соседний iPhone не сможет забрать гарнитуру обратно: мы
-    /// останемся в очереди на неё, хотя давно положили трубку. Заголовок
-    /// требует звать это по окончании разговора и не звать на короткой паузе —
-    /// поэтому вызов живёт рядом с заменой движка, то есть там, где уже решено,
-    /// что тракт не нужен.
     private func leaveArbitration() {
         guard #available(macOS 11.0, *) else { return }
         AVAudioRoutingArbiter.shared.leave()
     }
 
-    /// Ставит движок на замену.
-    ///
-    /// **Зачем вообще менять то, ради чего всё затевалось.** Общий движок
-    /// появился, чтобы `AVAudioEngine` не разбирался в момент отбоя, — и это
-    /// по-прежнему так. Но замер 6 августа 2026 (`audioprobe release`, три
-    /// прогона) показал, что Bluetooth-гарнитуру сегодня возвращает из режима
-    /// связи **только освобождение объекта движка**: ни `engine.stop()`, ни
-    /// `removeTap`+`detach`+`reset`, ни `setVoiceProcessingEnabled(false)` — ни
-    /// одним вызовом, ни двумя, — ни переназначение устройства узлу
-    /// (−10851). Прежняя запись в `docs/audio.md` про «отпускает именно
-    /// выключение обработки голоса» устарела.
-    ///
-    /// Значит, отпустить AirPods без освобождения объекта нечем, и вопрос
-    /// только в том, **когда** его освобождать. Не в витке отбоя, где остановка
-    /// только что поставила уведомления слушателю узла ввода-вывода: ровно это
-    /// и было падением. Отсюда отсрочка, своя очередь вместо главного потока и
-    /// проверка, что тракт всё ещё свободен.
-    ///
-    /// Звонок, начатый раньше срока, замену отменяет — и это не только про
-    /// скорость: пересобирать устройство, которое сейчас же понадобится снова,
-    /// значит добавить оператору лишнюю паузу в начале разговора.
     private func scheduleRetirement() {
         retirement?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.retireEngine() }
         retirement = work
-        gate.asyncAfter(deadline: .now() + 1, execute: work)
+        gate.asyncAfter(deadline: .now() + retirementDelay, execute: work)
     }
 
     /// Отпускает всё, что держало устройство. Вызывается на `gate`.
     private func retireEngine() {
         retirement = nil
-        // Пока замена ждала своего часа, тракт могли забрать.
         guard !isBusy else { return }
 
-        // Из очереди на гарнитуру выходим всегда: соседний iPhone имеет право
-        // забрать её обратно независимо от того, держим ли мы карту открытой.
         leaveArbitration()
 
-        // А вот выключенное «отпускать устройство» означает ровно это: движок
-        // живёт дальше и держит карту. На проводной гарнитуре отпускать нечего,
-        // а лишний разбор стоит паузы в начале следующего звонка.
         guard lastConfiguration?.releasesDeviceWhenIdle ?? true else { return }
 
-        guard let replacement = try? VoiceAudioEngine(
-            configuration: lastConfiguration ?? .init()
-        ) else {
-            // Свежий не собрался — оставляем прежний. Разговор без
-            // эхоподавления плох, разговор без движка невозможен вовсе.
+        guard let replacement = try? factory(lastConfiguration ?? .init()) else {
             return
         }
 
-        let previous = current.withLock { engine -> VoiceAudioEngine in
+        let previous = current.withLock { engine -> any VoiceAudioEngineDriver in
             let previous = engine
             engine = replacement
             return previous
         }
-        // `previous` умирает здесь, на очереди шины: `deinit` движка
-        // останавливает тракт (уже остановленный — вхолостую), и разбор
-        // `AVAudioEngine` уходит с главного потока. На AirPods он занимал
-        // заметную часть тех 1,4 с, что отбой держал интерфейс.
         withExtendedLifetime(previous) {}
     }
 
@@ -301,10 +438,8 @@ public final class VoiceAudioBus: @unchecked Sendable {
     /// обычное состояние, а не отказ.
     public func withEngine<T>(_ token: Token, _ body: (VoiceAudioEngine) -> T) -> T? {
         guard isOwner(token) else { return nil }
-        // Ссылка достаётся из-под замка и отпускается до вызова: держать замок,
-        // пока чужой код читает уровни, незачем. Подменить движок в этот момент
-        // некому — замена бывает только на свободном тракте.
-        return body(current.withLock { $0 })
+        guard let engine = current.withLock({ $0 }) as? VoiceAudioEngine else { return nil }
+        return body(engine)
     }
 
     /// Перезапускает тракт по требованию владельца — смена устройства в
@@ -314,7 +449,7 @@ public final class VoiceAudioBus: @unchecked Sendable {
         current.withLock { $0 }.restart(reason: reason)
     }
 
-    private func apply(_ handlers: Handlers, to engine: VoiceAudioEngine) {
+    private func apply(_ handlers: Handlers, to engine: any VoiceAudioEngineDriver) {
         engine.onDiagnostic = handlers.diagnostic
         engine.onEvent = handlers.event
         engine.onEncodedFrame = handlers.encodedFrame

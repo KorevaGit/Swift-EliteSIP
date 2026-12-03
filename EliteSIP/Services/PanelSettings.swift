@@ -1,4 +1,5 @@
 import Foundation
+import PanelLink
 
 extension AppSettings {
 
@@ -119,6 +120,14 @@ extension AppSettings {
         /// ответила, — чтобы не слать тот же архив каждый такт.
         var sentSupportRequest: String = ""
 
+        /// Политика запрета автоматического сна из Spark (`sleep_policy`).
+        /// Действует только в режиме `.managed`.
+        var sleepPolicy: SleepPolicy? = nil
+
+        /// Ставить ли активный разговор на удержание на время восстановления
+        /// отказавшего аудиоустройства. Приезжает только из предустановки Spark.
+        var autoHoldOnAudioFailure: Bool = false
+
         /// Режим машины — решение этапа 5 работ по панели.
         ///
         /// Действует на машину целиком, а не на отдельные настройки: половинчатый
@@ -188,6 +197,8 @@ extension AppSettings {
                 try c.decodeIfPresent(String.self, forKey: .recoverySubmittedInstallationID) ?? ""
             recoverySubmittedAt = try c.decodeIfPresent(Date.self, forKey: .recoverySubmittedAt)
             sentSupportRequest = try c.decodeIfPresent(String.self, forKey: .sentSupportRequest) ?? ""
+            sleepPolicy = (try? c.decodeIfPresent(SleepPolicy.self, forKey: .sleepPolicy)).flatMap { $0 }
+            autoHoldOnAudioFailure = try c.decodeIfPresent(Bool.self, forKey: .autoHoldOnAudioFailure) ?? false
         }
     }
 }

@@ -40,6 +40,7 @@ extension AppSettings {
             autoAnswerNumbers = numbers.map { AutoAnswerNumber(id: Self.identity($0), number: $0) }
         }
         if let value = fields.masksMobileNumbers { masksMobileNumbers = value }
+        panel.autoHoldOnAudioFailure = fields.autoHoldOnAudioFailure
 
         // Признак «этим управляет сервер» выводится из режима машины, а не из
         // файла, и ставится здесь — в одном месте на все управляемые поля.

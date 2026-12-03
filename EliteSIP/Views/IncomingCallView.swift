@@ -152,6 +152,18 @@ enum IncomingCallSubject: Equatable {
         return false
     }
 
+    /// Подлежит ли вызов общему фильтру входящих.
+    ///
+    /// Текстовое имя в `From` может быть подписью входящей линии АТС
+    /// (например, «Входящий на HR Ростелеком связь»): такой вызов получает
+    /// карточку `.queue`, но сам по себе фильтр не отключает. Исключаются
+    /// только вызов по сделке и явно помеченная раздача (`X-Autoanswer`).
+    func canFilter(requestsAutoAnswer: Bool) -> Bool {
+        guard !requestsAutoAnswer else { return false }
+        if case .selfCall = self { return false }
+        return true
+    }
+
     /// Только цифры и служебные знаки.
     ///
     /// Номер приходит из SIP по-разному: `+7…`, `8 (918)…`, просто `712`.

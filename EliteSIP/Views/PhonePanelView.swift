@@ -800,6 +800,12 @@ struct CallHeader: View {
 
                     Spacer(minLength: 0)
 
+                    if model.callPhase == .active, !model.isActiveMediaStarting, model.activeLine?.media != nil {
+                        CallMicrophoneMeter(levels: model.audioLevels)
+                            .padding(.horizontal, 6)
+                            .alignmentGuide(.lastTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    }
+
                     if let duration {
                         // Ниже, но шире: разрядка вместо кегля — `width` у шрифта
                         // только с macOS 13, `kerning` есть с 10.15.
@@ -859,6 +865,47 @@ struct CallHeader: View {
         guard let connectedAt = model.activeLine?.connectedAt else { return nil }
         let seconds = max(Int(now.timeIntervalSince(connectedAt)), 0)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// Компактный индикатор уровня микрофона в строке активного разговора.
+///
+/// Подписан на общий `AudioLevels` отдельно от `CallHeader` и `PhonePanelView`,
+/// чтобы обновление двадцать раз в секунду перерисовывало только эту полосу и
+/// не сбрасывало показания шкалы в настройках «Звук».
+private struct CallMicrophoneMeter: View {
+
+    @ObservedObject var levels: AudioLevels
+
+    private static let segments = 11
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<Self.segments, id: \.self) { index in
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(fill(for: index))
+            }
+        }
+        .frame(width: 44, height: 6)
+        .compatAnimation(.linear(duration: 0.05), value: litSegments)
+        .compatHelp("Микрофон")
+        .compatAccessibilityLabel("Микрофон")
+    }
+
+    private var displayLevel: Float { sqrt(max(levels.input, 0)) }
+
+    private var litSegments: Int {
+        Int((displayLevel * Float(Self.segments)).rounded())
+    }
+
+    private var peakSegment: Int {
+        Int((sqrt(max(levels.inputPeak, 0)) * Float(Self.segments)).rounded()) - 1
+    }
+
+    private func fill(for index: Int) -> Color {
+        if index < litSegments { return Color.green }
+        if index == peakSegment, peakSegment >= litSegments { return Color.green.opacity(0.7) }
+        return Theme.Palette.textTertiary.opacity(0.35)
     }
 }
 

@@ -23,6 +23,7 @@ import SystemConfiguration
 /// в настройках.
 @MainActor
 final class RuntimeDiagnostics {
+    // не переводится: диагностика сети и звука для архива поддержки и журнала
 
     static let historyLimit = 256
 

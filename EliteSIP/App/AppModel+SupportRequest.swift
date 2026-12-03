@@ -45,6 +45,7 @@ extension AppModel {
             guard data.count <= Self.maxSupportArchive else {
                 // Повтор дал бы тот же размер: запрос считается отвеченным.
                 markSupportAnswered(request)
+                // не переводится: запись журнала машины для Spark
                 ClientEventLog.shared.record(.error, .warning,
                     "Архив для техподдержки не отправлен: \(data.count >> 20) МБ, больше предела 32 МБ")
                 return
@@ -59,6 +60,7 @@ extension AppModel {
             case 200, 204:
                 markSupportAnswered(request)
                 append(level: .info, message: "архив для техподдержки отправлен: \(data.count / 1024) КБ")
+                // не переводится: запись журнала машины для Spark
                 ClientEventLog.shared.record(.config, .info,
                     "Архив для техподдержки отправлен по запросу Spark (\(max(1, data.count / 1024)) КБ)")
             case 404:

@@ -1721,6 +1721,12 @@
             "state": "translated",
             "value": "Вернуться в онлайн"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return online"
+          }
         }
       }
     },
@@ -4864,6 +4870,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Машина в оффлайне: настройки из панели не приходят. Возврат заменит местные правки управляемых настроек настройками панели."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This machine is offline: panel settings are not arriving. Returning online will replace local edits to managed settings with the panel’s settings."
           }
         }
       }
@@ -8092,6 +8104,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Правка настроек, которыми управляет Spark, переводит машину в оффлайн: обновления конфигураций, новые клавиши и новые адреса АТС перестают приходить, и управление клиентом переходит к вам.\n\nВернуться можно кнопкой «Вернуться в онлайн» в «Техподдержке» или в «Аккаунте» — местные правки тогда заменит панель.\n\nВсе настройки применяются после нажатия «Сохранить»."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing settings managed by Spark takes this machine offline: configuration updates, new keys and new PBX addresses stop arriving, and you take over managing the client.\n\nYou can go back with “Return online” in “Support” or in “Account” — the panel will then replace local changes.\n\nAll settings apply after clicking “Save”."
           }
         }
       }
@@ -11501,6 +11519,12 @@
             "state": "translated",
             "value": "Этот файл не читается как звук. Подойдут MP3, WAV и OGG."
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file cannot be read as audio. MP3, WAV and OGG are supported."
+          }
         }
       }
     },
@@ -12434,6 +12458,12 @@
             "state": "translated",
             "value": "оффлайн, вручную"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "offline, manual"
+          }
         }
       }
     },
@@ -12460,6 +12490,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "панель, онлайн"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "panel, online"
           }
         }
       }
@@ -12800,6 +12836,12 @@
     "…": {
       "localizations": {
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "…"
+          }
+        },
+        "en": {
           "stringUnit": {
             "state": "translated",
             "value": "…"
@@ -14648,6 +14690,193 @@
           "stringUnit": {
             "state": "translated",
             "value": "Данные"
+          }
+        }
+      }
+    },
+    "Восстанавливаем звук… Новые звонки направляются коллегам": {
+      "comment": "уведомление панели при ответе SIP 486 во время восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring audio… New calls are routed to other operators"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстанавливаем звук… Новые звонки направляются коллегам"
+          }
+        }
+      }
+    },
+    "Восстановление звука": {
+      "comment": "заголовок раздела восстановления звука в настройках",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio recovery"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановление звука"
+          }
+        }
+      }
+    },
+    "Гарнитура не отвечает — звук идёт через колонки и микрофон компьютера": {
+      "comment": "состояние линии при временном переводе на встроенный звук",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headset not responding — using computer speakers and microphone"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гарнитура не отвечает — звук идёт через колонки и микрофон компьютера"
+          }
+        }
+      }
+    },
+    "Гарнитура не отвечает — клиент на удержании, восстанавливаем звук": {
+      "comment": "состояние линии при автоудержании во время восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headset not responding — caller on hold, restoring audio"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гарнитура не отвечает — клиент на удержании, восстанавливаем звук"
+          }
+        }
+      }
+    },
+    "Гарнитура не передаёт звук — переподключите её": {
+      "comment": "состояние линии, когда микрофон перестал отдавать кадры",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headset sends no audio — reconnect it"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гарнитура не передаёт звук — переподключите её"
+          }
+        }
+      }
+    },
+    "Готово. Звук восстановлен": {
+      "comment": "краткое состояние линии после успешного восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done. Audio restored"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово. Звук восстановлен"
+          }
+        }
+      }
+    },
+    "Звук восстановлен. Снимаем звонок с удержания…": {
+      "comment": "состояние линии при снятии автоудержания после восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio restored. Taking the call off hold…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звук восстановлен. Снимаем звонок с удержания…"
+          }
+        }
+      }
+    },
+    "Направлять новые звонки коллегам во время ремонта": {
+      "comment": "переключатель SIP 486 во время восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Route new calls to other operators during recovery"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Направлять новые звонки коллегам во время ремонта"
+          }
+        }
+      }
+    },
+    "Не удалось восстановить звук. Переподключите гарнитуру": {
+      "comment": "состояние линии после нескольких неудачных попыток восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not restore audio. Reconnect your headset"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось восстановить звук. Переподключите гарнитуру"
+          }
+        }
+      }
+    },
+    "При восстановлении звука EliteSIP кратковременно отвечает «Занято» (SIP 486), чтобы АТС могла передать вызов другому оператору.": {
+      "comment": "подсказка восстановления звука",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While restoring audio, EliteSIP briefly returns Busy (SIP 486) so the PBX can route the call to another operator."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При восстановлении звука EliteSIP кратковременно отвечает «Занято» (SIP 486), чтобы АТС могла передать вызов другому оператору."
+          }
+        }
+      }
+    },
+    "Спам (%d)": {
+      "comment": "причина отклонённого фильтром звонка в истории",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spam (%d)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спам (%d)"
           }
         }
       }
