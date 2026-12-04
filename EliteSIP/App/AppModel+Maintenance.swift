@@ -173,6 +173,9 @@ extension AppModel {
         // Привязка — вместе с настройками, а не отдельным решением: в ней
         // ключ машины и пароль SIP, и пережить стирание настроек она не имеет
         // права. Сброшенная машина покажет новый код, и её привяжут заново.
+        cancelAllAudioRecoveries()
+        hungAudioRoutingDeadline = nil
+        resetHeadsetTelemetryState()
         PairingStore.clear()
         ClientEventLog.shared.forget()
 

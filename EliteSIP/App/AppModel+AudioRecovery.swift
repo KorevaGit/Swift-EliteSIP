@@ -58,11 +58,28 @@ extension AppModel {
     // MARK: - События для Spark (`audio` / `audio_repair`)
 
     func recordHeadsetBack(_ message: String) {
+        headsetAlertActive = false
+        headsetHealthyReportedInSession = true
         ClientEventLog.shared.record(.audio, .info, message)
     }
 
     func recordHeadsetFailure(_ message: String) {
+        headsetAlertActive = true
         ClientEventLog.shared.record(.audio, .warning, message)
+    }
+
+    /// Первый успешный запуск звука в сеансе и первый успешный запуск после сбоя
+    /// снимают висящую тревогу `audio` в Spark (например, если прошлый звонок
+    /// завершился до починки гарнитуры или приложение перезапускали).
+    func noteHealthyHeadsetStart(deviceName: String) {
+        guard headsetAlertActive || !headsetHealthyReportedInSession else { return }
+        // не переводится: запись журнала Spark
+        recordHeadsetBack("гарнитура отвечает: «\(deviceName)»")
+    }
+
+    func resetHeadsetTelemetryState() {
+        headsetAlertActive = false
+        headsetHealthyReportedInSession = false
     }
 
     func recordAudioRepair(stage: String, result: String, device: String? = nil) {
@@ -432,7 +449,7 @@ extension AppModel {
         line(lineID)?.media === session
     }
 
-    private func primaryInputDeviceLabel() -> String {
+    func primaryInputDeviceLabel() -> String {
         // не переводится: запасная подпись для журнала Spark
         if !settings.audio.inputDeviceName.isEmpty {
             return settings.audio.inputDeviceName

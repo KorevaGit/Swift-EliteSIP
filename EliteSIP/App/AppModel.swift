@@ -1070,6 +1070,10 @@ final class AppModel: ObservableObject {
     var audioRecoveryDoneTasks: [String: Task<Void, Never>] = [:]
     /// Ожидающие уведомления об изменении каталога CoreAudio (для возврата с запасного звука).
     var audioCatalogWaiters: [UUID: (continuation: CheckedContinuation<Void, Never>, timeout: Task<Void, Never>)] = [:]
+    /// Была ли в этом сеансе отправлена активная тревога `audio: warning` в Spark.
+    var headsetAlertActive = false
+    /// Отправлялось ли в этом сеансе подтверждение `audio: info` (снимает тревогу в Spark от прошлых звонков/запусков).
+    var headsetHealthyReportedInSession = false
 
     /// Звук активной линии ещё открывается.
     var isActiveMediaStarting: Bool { activeLine?.isMediaStarting ?? false }
@@ -1693,8 +1697,11 @@ final class AppModel: ObservableObject {
         }
         if session.isMicrophoneUnavailable {
             setStatus(Self.microphoneMissingStatus, on: lineID)
-        } else if !session.usesEchoCancellation {
-            append(level: .warning, message: "звук без эхоподавления — через колонки собеседник услышит себя")
+        } else {
+            noteHealthyHeadsetStart(deviceName: session.route.input?.name ?? primaryInputDeviceLabel())
+            if !session.usesEchoCancellation {
+                append(level: .warning, message: "звук без эхоподавления — через колонки собеседник услышит себя")
+            }
         }
         applyAudioOwnership()
         startLevelPolling()
@@ -1720,7 +1727,11 @@ final class AppModel: ObservableObject {
         mutate(lineID) { $0.phase = .active }
         applyAudioState(on: lineID)
         refreshRingback()
-        setStatus(NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
+        if line(lineID)?.isMicrophoneMissing == true {
+            setStatus(Self.microphoneMissingStatus, on: lineID)
+        } else {
+            setStatus(NSLocalizedString("Разговор", comment: "состояние линии"), on: lineID)
+        }
         if let line = line(lineID), let media = line.media,
            !line.isMediaStarting, !media.isAudioActive {
             // не переводится: диагностическая причина для журнала Spark
